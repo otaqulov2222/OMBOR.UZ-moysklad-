@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import crypto from 'node:crypto';
 import { PERMISSIONS, d } from '@ombor/shared';
@@ -9,35 +10,68 @@ import { ConflictError, ForbiddenError, NotFoundError, UnprocessableError } from
 import { recordAudit } from '../../lib/audit.js';
 import { applyStockMovement } from '../warehouse/service.js';
 import {
+  assertBranchAccess,
+  assertShiftCashierAccess,
   assertSufficientDrawerCash,
   buildShiftReport,
+  isOrgWidePosAdmin,
+  lockFinancialAccountForUpdate,
+  lockSaleForUpdate,
+  lockShiftForUpdate,
   processPosSale,
   resolveFinancialAccount,
 } from './service.js';
 
+function strictDecimal(opts: { min?: number; max?: number; gtZero?: boolean } = {}) {
+  return z
+    .union([z.number(), z.string()])
+    .transform((v) => (typeof v === 'number' ? (Number.isFinite(v) ? String(v) : 'NaN') : v.trim()))
+    .superRefine((s, ctx) => {
+      if (!/^\d+(\.\d{1,6})?$/.test(s)) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Must be a valid non-negative decimal value' });
+        return;
+      }
+      const val = d(s);
+      if (opts.gtZero && !val.greaterThan(0)) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Value must be greater than zero' });
+      }
+      if (opts.min !== undefined && val.lessThan(opts.min)) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: `Value must be at least ${opts.min}` });
+      }
+      if (opts.max !== undefined && val.greaterThan(opts.max)) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: `Value must be at most ${opts.max}` });
+      }
+    });
+}
+
+const positiveDecimalSchema = strictDecimal({ gtZero: true });
+const nonNegativeDecimalSchema = strictDecimal({ min: 0 });
+const percentSchema = strictDecimal({ min: 0, max: 100 });
+
 const saleItemSchema = z.object({
   productId: z.string().uuid(),
   variantId: z.string().uuid().optional().nullable(),
-  quantity: z.union([z.number().positive(), z.string()]),
-  unitPrice: z.union([z.number().min(0), z.string()]),
-  discount: z.union([z.number().min(0), z.string()]).default(0),
-  discountPercent: z.union([z.number().min(0).max(100), z.string()]).default(0),
-  taxPercent: z.union([z.number().min(0).max(100), z.string()]).default(0),
+  quantity: positiveDecimalSchema,
+  unitPrice: nonNegativeDecimalSchema.optional(),
+  discount: nonNegativeDecimalSchema.default('0'),
+  discountPercent: percentSchema.default('0'),
+  taxPercent: percentSchema.optional(),
 });
 
 const paymentSchema = z.object({
   method: z.enum(['CASH', 'CARD', 'QR', 'PAYME', 'CLICK', 'UZUM', 'LOYALTY', 'BANK']),
-  amount: z.union([z.number().positive(), z.string()]),
-  reference: z.string().optional(),
+  amount: positiveDecimalSchema,
+  reference: z.string().max(120).optional(),
 });
 
 const saleCreateSchema = z.object({
   registerId: z.string().uuid(),
   shiftId: z.string().uuid(),
   customerId: z.string().uuid().optional().nullable(),
-  idempotencyKey: z.string().min(8).default(() => crypto.randomUUID()),
-  notes: z.string().optional(),
-  orderDiscountPercent: z.union([z.number().min(0).max(100), z.string()]).default(0),
+  idempotencyKey: z.string().min(8).max(120).default(() => crypto.randomUUID()),
+  deviceId: z.string().max(120).optional(),
+  notes: z.string().max(500).optional(),
+  orderDiscountPercent: percentSchema.default('0'),
   isOffline: z.boolean().default(false),
   offlineCreatedAt: z.string().optional(),
   items: z.array(saleItemSchema).min(1),
@@ -50,10 +84,16 @@ export async function posRoutes(app: FastifyInstance) {
   // ============================================================================
   app.get('/pos/registers', { preHandler: [authenticate, requirePermission(PERMISSIONS.POS_OPERATE)] }, async (request) => {
     const query = z.object({ includeInactive: z.enum(['true', 'false']).default('false') }).parse(request.query);
+    const branchFilter =
+      request.auth.branchId && !isOrgWidePosAdmin(request.auth)
+        ? { branchId: request.auth.branchId }
+        : {};
+
     const registers = await prisma.posRegister.findMany({
       where: {
         organizationId: request.auth.organizationId,
         ...(query.includeInactive === 'true' ? {} : { isActive: true }),
+        ...branchFilter,
       },
       include: {
         branch: { select: { id: true, name: true } },
@@ -85,12 +125,20 @@ export async function posRoutes(app: FastifyInstance) {
       })
       .parse(request.body);
 
-    const [branch, warehouse] = await Promise.all([
+    const [branch, warehouse, cashAcc, cardAcc] = await Promise.all([
       prisma.branch.findFirst({ where: { id: body.branchId, organizationId: request.auth.organizationId } }),
       prisma.warehouse.findFirst({ where: { id: body.warehouseId, organizationId: request.auth.organizationId } }),
+      body.cashAccountId
+        ? prisma.financialAccount.findFirst({ where: { id: body.cashAccountId, organizationId: request.auth.organizationId } })
+        : Promise.resolve(true),
+      body.cardAccountId
+        ? prisma.financialAccount.findFirst({ where: { id: body.cardAccountId, organizationId: request.auth.organizationId } })
+        : Promise.resolve(true),
     ]);
     if (!branch) throw new NotFoundError('Branch');
     if (!warehouse) throw new NotFoundError('Warehouse');
+    if (!cashAcc) throw new NotFoundError('Cash FinancialAccount');
+    if (!cardAcc) throw new NotFoundError('Card FinancialAccount');
 
     const register = await prisma.posRegister.create({
       data: { organizationId: request.auth.organizationId, ...body },
@@ -131,6 +179,18 @@ export async function posRoutes(app: FastifyInstance) {
       });
       if (!wh) throw new NotFoundError('Warehouse');
     }
+    if (body.cashAccountId) {
+      const acc = await prisma.financialAccount.findFirst({
+        where: { id: body.cashAccountId, organizationId: request.auth.organizationId },
+      });
+      if (!acc) throw new NotFoundError('Cash FinancialAccount');
+    }
+    if (body.cardAccountId) {
+      const acc = await prisma.financialAccount.findFirst({
+        where: { id: body.cardAccountId, organizationId: request.auth.organizationId },
+      });
+      if (!acc) throw new NotFoundError('Card FinancialAccount');
+    }
 
     const updated = await prisma.posRegister.update({
       where: { id },
@@ -153,9 +213,18 @@ export async function posRoutes(app: FastifyInstance) {
         q: z.string().optional(),
         categoryId: z.string().uuid().optional(),
         warehouseId: z.string().uuid().optional(),
-        limit: z.coerce.number().int().min(1).max(100).default(40),
+        limit: z.coerce.number().int().min(1).max(500).default(100),
       })
       .parse(request.query);
+
+    if (query.warehouseId) {
+      const wh = await prisma.warehouse.findFirst({
+        where: { id: query.warehouseId, organizationId: request.auth.organizationId },
+      });
+      if (wh && wh.branchId) {
+        assertBranchAccess(request.auth, wh.branchId);
+      }
+    }
 
     const search = query.q?.trim();
     const products = await prisma.product.findMany({
@@ -227,14 +296,20 @@ export async function posRoutes(app: FastifyInstance) {
       })
       .parse(request.query);
 
+    const branchFilter =
+      request.auth.branchId && !isOrgWidePosAdmin(request.auth)
+        ? { register: { branchId: request.auth.branchId } }
+        : {};
+
     const shifts = await prisma.posShift.findMany({
       where: {
         organizationId: request.auth.organizationId,
         ...(query.registerId ? { registerId: query.registerId } : {}),
         ...(query.status ? { status: query.status } : {}),
+        ...branchFilter,
       },
       include: {
-        register: { select: { id: true, name: true, code: true } },
+        register: { select: { id: true, name: true, code: true, branchId: true } },
         _count: { select: { sales: true, cashMovements: true, returns: true } },
       },
       orderBy: { openedAt: 'desc' },
@@ -243,9 +318,13 @@ export async function posRoutes(app: FastifyInstance) {
     return { success: true, data: shifts };
   });
 
-  app.get('/pos/shifts/:id', { preHandler: [authenticate, requirePermission(PERMISSIONS.POS_OPERATE)] }, async (request) => {
+  app.get('/pos/shifts/:id', { preHandler: [authenticate, requirePermission(PERMISSIONS.POS_X_REPORT)] }, async (request) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const report = await prisma.$transaction((tx) => buildShiftReport(tx, request.auth.organizationId, id));
+    assertBranchAccess(request.auth, report.register.branch.id);
+    if (report.status === 'CLOSED' && !request.auth.permissions.includes(PERMISSIONS.POS_Z_REPORT)) {
+      throw new ForbiddenError('Missing required permission: pos:z_report');
+    }
     return { success: true, data: report };
   });
 
@@ -253,8 +332,8 @@ export async function posRoutes(app: FastifyInstance) {
     const body = z
       .object({
         registerId: z.string().uuid(),
-        openingCash: z.union([z.number().min(0), z.string()]).default(0),
-        notes: z.string().optional(),
+        openingCash: nonNegativeDecimalSchema.default('0'),
+        notes: z.string().max(500).optional(),
       })
       .parse(request.body);
 
@@ -262,86 +341,108 @@ export async function posRoutes(app: FastifyInstance) {
       where: { id: body.registerId, organizationId: request.auth.organizationId, isActive: true },
     });
     if (!register) throw new NotFoundError('PosRegister');
+    assertBranchAccess(request.auth, register.branchId);
 
-    const openShift = await prisma.posShift.findFirst({
-      where: { registerId: body.registerId, organizationId: request.auth.organizationId, status: 'OPEN' },
-    });
-    if (openShift) {
-      throw new ConflictError('SHIFT_ALREADY_OPEN', 'This register already has an open shift');
-    }
+    try {
+      const shift = await prisma.$transaction(async (tx) => {
+        const openShift = await tx.posShift.findFirst({
+          where: { registerId: body.registerId, organizationId: request.auth.organizationId, status: 'OPEN' },
+        });
+        if (openShift) {
+          throw new ConflictError('SHIFT_ALREADY_OPEN', 'This register already has an open shift');
+        }
 
-    const shift = await prisma.$transaction(async (tx) => {
-      const shiftNumber = await nextDocumentNumber(tx, request.auth.organizationId, 'POS_SHIFT', 'SHF');
-      const created = await tx.posShift.create({
-        data: {
-          organizationId: request.auth.organizationId,
-          registerId: body.registerId,
-          cashierId: request.auth.userId,
-          shiftNumber,
-          openingCash: d(body.openingCash).toFixed(4),
-          notes: body.notes,
-        },
+        const shiftNumber = await nextDocumentNumber(tx, request.auth.organizationId, 'POS_SHIFT', 'SHF');
+        const created = await tx.posShift.create({
+          data: {
+            organizationId: request.auth.organizationId,
+            registerId: body.registerId,
+            cashierId: request.auth.userId,
+            shiftNumber,
+            openingCash: d(body.openingCash).toFixed(4),
+            notes: body.notes,
+          },
+        });
+        await recordAudit(
+          {
+            organizationId: request.auth.organizationId,
+            userId: request.auth.userId,
+            entityType: 'PosShift',
+            entityId: created.id,
+            action: 'OPEN',
+            afterJson: { shiftNumber, openingCash: created.openingCash.toString(), registerId: register.id },
+          },
+          tx
+        );
+        return created;
       });
-      await recordAudit(
-        {
-          organizationId: request.auth.organizationId,
-          userId: request.auth.userId,
-          entityType: 'PosShift',
-          entityId: created.id,
-          action: 'OPEN',
-          afterJson: { shiftNumber, openingCash: created.openingCash.toString(), registerId: register.id },
-        },
-        tx
-      );
-      return created;
-    });
-    return reply.status(201).send({ success: true, data: shift });
+      return reply.status(201).send({ success: true, data: shift });
+    } catch (err) {
+      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+        throw new ConflictError('SHIFT_ALREADY_OPEN', 'This register already has an open shift');
+      }
+      throw err;
+    }
   });
 
   app.post('/pos/shifts/:id/cash-in', { preHandler: [authenticate, requirePermission(PERMISSIONS.POS_CASH_IO)] }, async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const body = z
       .object({
-        amount: z.union([z.number().positive(), z.string()]),
-        reason: z.string().min(2),
+        amount: positiveDecimalSchema,
+        reason: z.string().min(2).max(300),
+        idempotencyKey: z.string().min(8).max(120).default(() => crypto.randomUUID()),
       })
       .parse(request.body);
 
     const amt = d(body.amount);
-    if (amt.lessThanOrEqualTo(0)) {
-      throw new UnprocessableError('VALIDATION_ERROR', 'Amount must be positive');
-    }
 
     const movement = await prisma.$transaction(async (tx) => {
-      const shift = await tx.posShift.findFirst({
-        where: { id, organizationId: request.auth.organizationId, status: 'OPEN' },
-        include: { register: true },
+      const existing = await tx.posCashMovement.findUnique({
+        where: {
+          organizationId_idempotencyKey: {
+            organizationId: request.auth.organizationId,
+            idempotencyKey: body.idempotencyKey,
+          },
+        },
       });
-      if (!shift) throw new NotFoundError('Open PosShift');
+      if (existing) return existing;
+
+      // Global Lock Order #1: Lock PosShift
+      const shift = await lockShiftForUpdate(tx, request.auth.organizationId, id);
+      if (!shift) throw new NotFoundError('PosShift');
+      assertBranchAccess(request.auth, shift.register.branchId);
+      assertShiftCashierAccess(request.auth, shift.cashierId);
+      if (shift.status !== 'OPEN') {
+        throw new UnprocessableError('SHIFT_NOT_OPEN', 'POS shift is not open');
+      }
 
       const account = await resolveFinancialAccount(tx, request.auth.organizationId, shift.register, 'CASH');
       let finTxId: string | null = null;
       if (account) {
-        await tx.financialAccount.update({
-          where: { id: account.id },
-          data: { balance: d(account.balance.toString()).plus(amt).toFixed(4) },
-        });
-        const finTx = await tx.financialTransaction.create({
-          data: {
-            organizationId: request.auth.organizationId,
-            accountId: account.id,
-            type: 'INCOME',
-            amount: amt.toFixed(4),
-            currency: account.currency,
-            baseAmount: amt.toFixed(4),
-            referenceType: 'POS_CASH_IN',
-            referenceId: shift.id,
-            description: `POS Cash-In (${shift.shiftNumber ?? shift.id}): ${body.reason}`,
-            idempotencyKey: `pos-cash-in:${shift.id}:${crypto.randomUUID()}`,
-            createdById: request.auth.userId,
-          },
-        });
-        finTxId = finTx.id;
+        const lockedAcc = await lockFinancialAccountForUpdate(tx, request.auth.organizationId, account.id);
+        if (lockedAcc) {
+          await tx.financialAccount.update({
+            where: { id: lockedAcc.id },
+            data: { balance: { increment: amt.toFixed(4) } },
+          });
+          const finTx = await tx.financialTransaction.create({
+            data: {
+              organizationId: request.auth.organizationId,
+              accountId: lockedAcc.id,
+              type: 'INCOME',
+              amount: amt.toFixed(4),
+              currency: lockedAcc.currency,
+              baseAmount: amt.toFixed(4),
+              referenceType: 'POS_CASH_IN',
+              referenceId: shift.id,
+              description: `POS Cash-In (${shift.shiftNumber ?? shift.id}): ${body.reason}`,
+              idempotencyKey: `pos-cash-in:${body.idempotencyKey}`,
+              createdById: request.auth.userId,
+            },
+          });
+          finTxId = finTx.id;
+        }
       }
 
       const cm = await tx.posCashMovement.create({
@@ -351,6 +452,7 @@ export async function posRoutes(app: FastifyInstance) {
           type: 'CASH_IN',
           amount: amt.toFixed(4),
           reason: body.reason,
+          idempotencyKey: body.idempotencyKey,
           financialTxId: finTxId,
           createdById: request.auth.userId,
         },
@@ -358,7 +460,7 @@ export async function posRoutes(app: FastifyInstance) {
 
       await tx.posShift.update({
         where: { id: shift.id },
-        data: { cashIns: d(shift.cashIns.toString()).plus(amt).toFixed(4) },
+        data: { cashIns: { increment: amt.toFixed(4) } },
       });
 
       await recordAudit(
@@ -368,7 +470,7 @@ export async function posRoutes(app: FastifyInstance) {
           entityType: 'PosShift',
           entityId: shift.id,
           action: 'CASH_IN',
-          afterJson: { amount: amt.toFixed(4), reason: body.reason },
+          afterJson: { amount: amt.toFixed(4), reason: body.reason, idempotencyKey: body.idempotencyKey },
         },
         tx
       );
@@ -382,23 +484,34 @@ export async function posRoutes(app: FastifyInstance) {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const body = z
       .object({
-        amount: z.union([z.number().positive(), z.string()]),
-        reason: z.string().min(2),
+        amount: positiveDecimalSchema,
+        reason: z.string().min(2).max(300),
         type: z.enum(['CASH_OUT', 'COLLECTION']).default('CASH_OUT'),
+        idempotencyKey: z.string().min(8).max(120).default(() => crypto.randomUUID()),
       })
       .parse(request.body);
 
     const amt = d(body.amount);
-    if (amt.lessThanOrEqualTo(0)) {
-      throw new UnprocessableError('VALIDATION_ERROR', 'Amount must be positive');
-    }
 
     const movement = await prisma.$transaction(async (tx) => {
-      const shift = await tx.posShift.findFirst({
-        where: { id, organizationId: request.auth.organizationId, status: 'OPEN' },
-        include: { register: true },
+      const existing = await tx.posCashMovement.findUnique({
+        where: {
+          organizationId_idempotencyKey: {
+            organizationId: request.auth.organizationId,
+            idempotencyKey: body.idempotencyKey,
+          },
+        },
       });
-      if (!shift) throw new NotFoundError('Open PosShift');
+      if (existing) return existing;
+
+      // Global Lock Order #1: Lock PosShift BEFORE drawer balance verification
+      const shift = await lockShiftForUpdate(tx, request.auth.organizationId, id);
+      if (!shift) throw new NotFoundError('PosShift');
+      assertBranchAccess(request.auth, shift.register.branchId);
+      assertShiftCashierAccess(request.auth, shift.cashierId);
+      if (shift.status !== 'OPEN') {
+        throw new UnprocessableError('SHIFT_NOT_OPEN', 'POS shift is not open');
+      }
 
       const report = await buildShiftReport(tx, request.auth.organizationId, shift.id);
       assertSufficientDrawerCash(report.expectedCash, amt.toFixed(4));
@@ -406,26 +519,29 @@ export async function posRoutes(app: FastifyInstance) {
       const account = await resolveFinancialAccount(tx, request.auth.organizationId, shift.register, 'CASH');
       let finTxId: string | null = null;
       if (account) {
-        await tx.financialAccount.update({
-          where: { id: account.id },
-          data: { balance: d(account.balance.toString()).minus(amt).toFixed(4) },
-        });
-        const finTx = await tx.financialTransaction.create({
-          data: {
-            organizationId: request.auth.organizationId,
-            accountId: account.id,
-            type: 'EXPENSE',
-            amount: amt.toFixed(4),
-            currency: account.currency,
-            baseAmount: amt.toFixed(4),
-            referenceType: 'POS_CASH_OUT',
-            referenceId: shift.id,
-            description: `POS ${body.type} (${shift.shiftNumber ?? shift.id}): ${body.reason}`,
-            idempotencyKey: `pos-cash-out:${shift.id}:${crypto.randomUUID()}`,
-            createdById: request.auth.userId,
-          },
-        });
-        finTxId = finTx.id;
+        const lockedAcc = await lockFinancialAccountForUpdate(tx, request.auth.organizationId, account.id);
+        if (lockedAcc) {
+          await tx.financialAccount.update({
+            where: { id: lockedAcc.id },
+            data: { balance: { decrement: amt.toFixed(4) } },
+          });
+          const finTx = await tx.financialTransaction.create({
+            data: {
+              organizationId: request.auth.organizationId,
+              accountId: lockedAcc.id,
+              type: 'EXPENSE',
+              amount: amt.toFixed(4),
+              currency: lockedAcc.currency,
+              baseAmount: amt.toFixed(4),
+              referenceType: 'POS_CASH_OUT',
+              referenceId: shift.id,
+              description: `POS ${body.type} (${shift.shiftNumber ?? shift.id}): ${body.reason}`,
+              idempotencyKey: `pos-cash-out:${body.idempotencyKey}`,
+              createdById: request.auth.userId,
+            },
+          });
+          finTxId = finTx.id;
+        }
       }
 
       const cm = await tx.posCashMovement.create({
@@ -435,6 +551,7 @@ export async function posRoutes(app: FastifyInstance) {
           type: body.type,
           amount: amt.toFixed(4),
           reason: body.reason,
+          idempotencyKey: body.idempotencyKey,
           financialTxId: finTxId,
           createdById: request.auth.userId,
         },
@@ -442,7 +559,7 @@ export async function posRoutes(app: FastifyInstance) {
 
       await tx.posShift.update({
         where: { id: shift.id },
-        data: { cashOuts: d(shift.cashOuts.toString()).plus(amt).toFixed(4) },
+        data: { cashOuts: { increment: amt.toFixed(4) } },
       });
 
       await recordAudit(
@@ -452,7 +569,7 @@ export async function posRoutes(app: FastifyInstance) {
           entityType: 'PosShift',
           entityId: shift.id,
           action: body.type,
-          afterJson: { amount: amt.toFixed(4), reason: body.reason },
+          afterJson: { amount: amt.toFixed(4), reason: body.reason, idempotencyKey: body.idempotencyKey },
         },
         tx
       );
@@ -465,12 +582,14 @@ export async function posRoutes(app: FastifyInstance) {
   app.get('/pos/shifts/:id/x-report', { preHandler: [authenticate, requirePermission(PERMISSIONS.POS_X_REPORT)] }, async (request) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const report = await prisma.$transaction((tx) => buildShiftReport(tx, request.auth.organizationId, id));
+    assertBranchAccess(request.auth, report.register.branch.id);
     return { success: true, data: { reportType: 'X_REPORT', generatedAt: new Date().toISOString(), ...report } };
   });
 
   app.get('/pos/shifts/:id/z-report', { preHandler: [authenticate, requirePermission(PERMISSIONS.POS_Z_REPORT)] }, async (request) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const report = await prisma.$transaction((tx) => buildShiftReport(tx, request.auth.organizationId, id));
+    assertBranchAccess(request.auth, report.register.branch.id);
     if (report.status !== 'CLOSED') {
       throw new UnprocessableError('INVALID_TRANSITION', 'Z-Report is only finalized after shift is closed');
     }
@@ -481,17 +600,21 @@ export async function posRoutes(app: FastifyInstance) {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const body = z
       .object({
-        closingCash: z.union([z.number().min(0), z.string()]),
-        discrepancyReason: z.string().optional(),
-        notes: z.string().optional(),
+        closingCash: nonNegativeDecimalSchema,
+        discrepancyReason: z.string().max(300).optional(),
+        notes: z.string().max(500).optional(),
       })
       .parse(request.body);
 
     const zReport = await prisma.$transaction(async (tx) => {
-      const shift = await tx.posShift.findFirst({
-        where: { id, organizationId: request.auth.organizationId, status: 'OPEN' },
-      });
-      if (!shift) throw new NotFoundError('Open PosShift');
+      // Global Lock Order #1: Lock PosShift BEFORE reading summary and closing
+      const shift = await lockShiftForUpdate(tx, request.auth.organizationId, id);
+      if (!shift) throw new NotFoundError('PosShift');
+      assertBranchAccess(request.auth, shift.register.branchId);
+      assertShiftCashierAccess(request.auth, shift.cashierId);
+      if (shift.status !== 'OPEN') {
+        throw new UnprocessableError('INVALID_TRANSITION', 'Shift is already closed');
+      }
 
       const summary = await buildShiftReport(tx, request.auth.organizationId, shift.id);
       const actualCash = d(body.closingCash);
@@ -566,6 +689,11 @@ export async function posRoutes(app: FastifyInstance) {
       })
       .parse(request.query);
 
+    const branchFilter =
+      request.auth.branchId && !isOrgWidePosAdmin(request.auth)
+        ? { register: { branchId: request.auth.branchId } }
+        : {};
+
     const sales = await prisma.posSale.findMany({
       where: {
         organizationId: request.auth.organizationId,
@@ -575,6 +703,7 @@ export async function posRoutes(app: FastifyInstance) {
         ...(query.search
           ? { receiptNumber: { contains: query.search, mode: 'insensitive' } }
           : {}),
+        ...branchFilter,
       },
       include: {
         items: true,
@@ -606,6 +735,7 @@ export async function posRoutes(app: FastifyInstance) {
       },
     });
     if (!sale) throw new NotFoundError('PosSale');
+    assertBranchAccess(request.auth, sale.register.branchId);
 
     const [org, cashier] = await Promise.all([
       prisma.organization.findUnique({
@@ -622,6 +752,8 @@ export async function posRoutes(app: FastifyInstance) {
       data: {
         organization: org,
         cashierName: cashier?.fullName ?? null,
+        isFiscal: false,
+        fiscalStatus: 'NOT_CONFIGURED',
         sale,
       },
     };
@@ -629,31 +761,29 @@ export async function posRoutes(app: FastifyInstance) {
 
   app.post('/pos/sales', { preHandler: [authenticate, requirePermission(PERMISSIONS.POS_OPERATE)] }, async (request, reply) => {
     const body = saleCreateSchema.parse(request.body);
-
-    const hasDiscount =
-      d(body.orderDiscountPercent).greaterThan(0) ||
-      body.items.some((i) => d(i.discount).greaterThan(0) || d(i.discountPercent).greaterThan(0));
-
-    if (hasDiscount && !request.auth.permissions.includes(PERMISSIONS.POS_DISCOUNT)) {
-      throw new ForbiddenError('Missing required permission: pos:discount');
-    }
-
     const sale = await prisma.$transaction((tx) =>
-      processPosSale(tx, request.auth.organizationId, request.auth.userId, body)
+      processPosSale(tx, request.auth, { ...body, isOffline: false })
     );
     return reply.status(201).send({ success: true, data: sale });
   });
 
   app.post('/pos/sales/:id/void', { preHandler: [authenticate, requirePermission(PERMISSIONS.POS_VOID)] }, async (request) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
-    const body = z.object({ reason: z.string().min(2) }).parse(request.body);
+    const body = z.object({ reason: z.string().min(2).max(300) }).parse(request.body);
 
     const voided = await prisma.$transaction(async (tx) => {
-      const sale = await tx.posSale.findFirst({
+      // Find sale shiftId lightly first to honor global lock order: PosShift -> PosSale -> StockBalance -> FinancialAccount
+      const meta = await tx.posSale.findFirst({
         where: { id, organizationId: request.auth.organizationId },
-        include: { items: true, payments: true, register: true, shift: true },
+        select: { id: true, shiftId: true },
       });
+      if (!meta) throw new NotFoundError('PosSale');
+
+      await lockShiftForUpdate(tx, request.auth.organizationId, meta.shiftId);
+      const sale = await lockSaleForUpdate(tx, request.auth.organizationId, id);
       if (!sale) throw new NotFoundError('PosSale');
+      assertBranchAccess(request.auth, sale.register.branchId);
+
       if (sale.status === 'VOIDED') {
         throw new UnprocessableError('SALE_ALREADY_VOIDED', 'Sale is already voided');
       }
@@ -661,9 +791,10 @@ export async function posRoutes(app: FastifyInstance) {
         throw new UnprocessableError('SALE_ALREADY_RETURNED', 'Cannot void a sale with returns');
       }
 
-      // Restore stock
-      for (let i = 0; i < sale.items.length; i++) {
-        const item = sale.items[i];
+      // Global Lock Order #3: Restore stock (sorted by productId)
+      const sortedItems = [...sale.items].sort((a, b) => a.productId.localeCompare(b.productId));
+      for (let i = 0; i < sortedItems.length; i++) {
+        const item = sortedItems[i];
         const prod = await tx.product.findUnique({
           where: { id: item.productId },
           select: { purchasePrice: true, trackInventory: true },
@@ -679,17 +810,25 @@ export async function posRoutes(app: FastifyInstance) {
           unitCost: prod.purchasePrice.toString(),
           referenceType: 'POS_VOID',
           referenceId: sale.id,
-          idempotencyKey: `pos-void:${sale.id}:${i}`,
+          idempotencyKey: `pos-void:${sale.id}:${item.id}`,
           notes: `Void ${sale.receiptNumber}: ${body.reason}`,
           createdById: request.auth.userId,
         });
       }
 
-      // Reverse financial transactions
+      // Global Lock Order #4: Reverse financial transactions (sorted by accountId)
       let remainingChange = d(sale.changeAmount.toString());
       let voidCash = d(0);
       let voidCard = d(0);
       let voidOther = d(0);
+
+      const revPayments: Array<{
+        id: string;
+        method: string;
+        netAmt: ReturnType<typeof d>;
+        accountId: string | null;
+        idx: number;
+      }> = [];
 
       for (let i = 0; i < sale.payments.length; i++) {
         const p = sale.payments[i];
@@ -699,36 +838,47 @@ export async function posRoutes(app: FastifyInstance) {
           netAmt = netAmt.minus(deduct);
           remainingChange = remainingChange.minus(deduct);
         }
+        const acc =
+          netAmt.greaterThan(0) && p.method !== 'LOYALTY'
+            ? await resolveFinancialAccount(tx, request.auth.organizationId, sale.register, p.method)
+            : null;
+        revPayments.push({ id: p.id, method: p.method, netAmt, accountId: acc?.id ?? null, idx: i });
 
-        if (netAmt.greaterThan(0) && p.method !== 'LOYALTY') {
-          const account = await resolveFinancialAccount(tx, request.auth.organizationId, sale.register, p.method);
-          if (account) {
+        if (p.method === 'CASH') voidCash = voidCash.plus(netAmt);
+        else if (['CARD', 'QR', 'PAYME', 'CLICK', 'UZUM', 'BANK'].includes(p.method)) voidCard = voidCard.plus(netAmt);
+        else voidOther = voidOther.plus(netAmt);
+      }
+
+      const sortedRevPayments = [...revPayments].sort((a, b) =>
+        (a.accountId ?? '').localeCompare(b.accountId ?? '')
+      );
+
+      for (const p of sortedRevPayments) {
+        if (p.accountId && p.netAmt.greaterThan(0)) {
+          const lockedAcc = await lockFinancialAccountForUpdate(tx, request.auth.organizationId, p.accountId);
+          if (lockedAcc) {
             await tx.financialAccount.update({
-              where: { id: account.id },
-              data: { balance: d(account.balance.toString()).minus(netAmt).toFixed(4) },
+              where: { id: lockedAcc.id },
+              data: { balance: { decrement: p.netAmt.toFixed(4) } },
             });
             await tx.financialTransaction.create({
               data: {
                 organizationId: request.auth.organizationId,
-                accountId: account.id,
+                accountId: lockedAcc.id,
                 type: 'REFUND',
-                amount: netAmt.toFixed(4),
-                currency: account.currency,
-                baseAmount: netAmt.toFixed(4),
+                amount: p.netAmt.toFixed(4),
+                currency: lockedAcc.currency,
+                baseAmount: p.netAmt.toFixed(4),
                 referenceType: 'POS_VOID',
                 referenceId: sale.id,
                 description: `Void POS Sale ${sale.receiptNumber}: ${body.reason}`,
-                idempotencyKey: `pos-void-fin:${sale.id}:${i}`,
+                idempotencyKey: `pos-void-fin:${sale.id}:${p.idx}`,
                 createdById: request.auth.userId,
               },
             });
           }
         }
-
         await tx.posPayment.update({ where: { id: p.id }, data: { status: 'REVERSED' } });
-        if (p.method === 'CASH') voidCash = voidCash.plus(netAmt);
-        else if (['CARD', 'QR', 'PAYME', 'CLICK', 'UZUM', 'BANK'].includes(p.method)) voidCard = voidCard.plus(netAmt);
-        else voidOther = voidOther.plus(netAmt);
       }
 
       if (sale.customerId) {
@@ -736,6 +886,7 @@ export async function posRoutes(app: FastifyInstance) {
           where: { id: sale.customerId },
           data: {
             totalSpent: { decrement: sale.totalAmount },
+            ordersCount: { decrement: 1 },
           },
         });
       }
@@ -743,10 +894,12 @@ export async function posRoutes(app: FastifyInstance) {
       await tx.posShift.update({
         where: { id: sale.shiftId },
         data: {
-          cashSales: d(sale.shift.cashSales.toString()).minus(voidCash).toFixed(4),
-          cardSales: d(sale.shift.cardSales.toString()).minus(voidCard).toFixed(4),
-          otherSales: d(sale.shift.otherSales.toString()).minus(voidOther).toFixed(4),
-          totalSales: d(sale.shift.totalSales.toString()).minus(sale.totalAmount.toString()).toFixed(4),
+          cashSales: { decrement: voidCash.toFixed(4) },
+          cardSales: { decrement: voidCard.toFixed(4) },
+          otherSales: { decrement: voidOther.toFixed(4) },
+          totalSales: { decrement: sale.totalAmount.toString() },
+          discountTotal: { decrement: sale.discountAmount.toString() },
+          taxTotal: { decrement: sale.taxAmount.toString() },
         },
       });
 
@@ -780,8 +933,13 @@ export async function posRoutes(app: FastifyInstance) {
   });
 
   app.get('/pos/returns', { preHandler: [authenticate, requirePermission(PERMISSIONS.POS_OPERATE)] }, async (request) => {
+    const branchFilter =
+      request.auth.branchId && !isOrgWidePosAdmin(request.auth)
+        ? { sale: { register: { branchId: request.auth.branchId } } }
+        : {};
+
     const returns = await prisma.posReturn.findMany({
-      where: { organizationId: request.auth.organizationId },
+      where: { organizationId: request.auth.organizationId, ...branchFilter },
       include: {
         sale: { select: { id: true, receiptNumber: true, totalAmount: true } },
         items: true,
@@ -797,14 +955,17 @@ export async function posRoutes(app: FastifyInstance) {
       .object({
         saleId: z.string().uuid(),
         shiftId: z.string().uuid().optional(),
-        reason: z.string().min(2),
+        idempotencyKey: z.string().min(8).max(120).optional(),
+        reason: z.string().min(2).max(300),
         disposition: z.enum(['RESTOCK', 'WRITE_OFF']).default('RESTOCK'),
         refundMethod: z.enum(['CASH', 'CARD', 'QR', 'PAYME', 'CLICK', 'UZUM', 'BANK']).default('CASH'),
+        overrideMethod: z.boolean().default(false),
         items: z
           .array(
             z.object({
+              saleItemId: z.string().uuid().optional(),
               productId: z.string().uuid(),
-              quantity: z.union([z.number().positive(), z.string()]),
+              quantity: positiveDecimalSchema,
             })
           )
           .min(1),
@@ -812,26 +973,67 @@ export async function posRoutes(app: FastifyInstance) {
       .parse(request.body);
 
     const ret = await prisma.$transaction(async (tx) => {
-      const sale = await tx.posSale.findFirst({
+      if (body.idempotencyKey) {
+        const existingRet = await tx.posReturn.findUnique({
+          where: {
+            organizationId_idempotencyKey: {
+              organizationId: request.auth.organizationId,
+              idempotencyKey: body.idempotencyKey,
+            },
+          },
+          include: { items: true },
+        });
+        if (existingRet) return existingRet;
+      }
+
+      const saleMeta = await tx.posSale.findFirst({
         where: { id: body.saleId, organizationId: request.auth.organizationId },
-        include: { items: true, register: true },
+        select: { id: true, registerId: true, shiftId: true },
       });
+      if (!saleMeta) throw new NotFoundError('PosSale');
+
+      // Resolve shiftId cleanly & lock PosShift FIRST (Global Lock Order #1)
+      let targetShiftId = body.shiftId;
+      if (!targetShiftId) {
+        const openSh = await tx.posShift.findFirst({
+          where: { registerId: saleMeta.registerId, organizationId: request.auth.organizationId, status: 'OPEN' },
+          orderBy: { openedAt: 'desc' },
+          select: { id: true },
+        });
+        targetShiftId = openSh?.id ?? saleMeta.shiftId;
+      }
+
+      const targetShift = await lockShiftForUpdate(tx, request.auth.organizationId, targetShiftId);
+      if (!targetShift) throw new NotFoundError('PosShift');
+
+      // Global Lock Order #2: Lock PosSale AFTER PosShift
+      const sale = await lockSaleForUpdate(tx, request.auth.organizationId, body.saleId);
       if (!sale) throw new NotFoundError('PosSale');
+      assertBranchAccess(request.auth, sale.register.branchId);
+
       if (sale.status === 'VOIDED') {
         throw new UnprocessableError('SALE_ALREADY_VOIDED', 'Cannot return a voided sale');
       }
 
-      // Resolve shift: use provided open shift, or register's current open shift, or sale's shift
-      let targetShift = body.shiftId
-        ? await tx.posShift.findFirst({ where: { id: body.shiftId, organizationId: request.auth.organizationId, status: 'OPEN' } })
-        : await tx.posShift.findFirst({
-            where: { registerId: sale.registerId, organizationId: request.auth.organizationId, status: 'OPEN' },
-            orderBy: { openedAt: 'desc' },
-          });
-      if (!targetShift) {
-        targetShift = await tx.posShift.findUnique({ where: { id: sale.shiftId } });
+      // Check refund method against original payment methods unless explicitly authorized with POS_REFUND
+      const originalMethods = new Set(sale.payments.filter((p) => p.status !== 'REVERSED').map((p) => p.method));
+      if (!originalMethods.has(body.refundMethod)) {
+        if (!body.overrideMethod || !request.auth.permissions.includes(PERMISSIONS.POS_REFUND)) {
+          throw new UnprocessableError(
+            'REFUND_METHOD_MISMATCH',
+            `Refund method ${body.refundMethod} does not match original payment method(s): ${[...originalMethods].join(', ')}`
+          );
+        }
       }
-      if (!targetShift) throw new NotFoundError('PosShift');
+
+      // Aggregate requested return quantities across duplicate product lines safely
+      const remainingByItemId = new Map<string, ReturnType<typeof d>>();
+      for (const si of sale.items) {
+        remainingByItemId.set(
+          si.id,
+          d(si.quantity.toString()).minus(d(si.returnedQty.toString()))
+        );
+      }
 
       let totalRefund = d(0);
       const returnItemsToCreate: Array<{
@@ -842,88 +1044,98 @@ export async function posRoutes(app: FastifyInstance) {
         unitPrice: string;
         lineTotal: string;
       }> = [];
+      const itemIncrements = new Map<string, ReturnType<typeof d>>();
 
       for (const reqItem of body.items) {
-        const saleItem = sale.items.find((i) => i.productId === reqItem.productId);
-        if (!saleItem) {
+        let qtyLeftToAllocate = d(reqItem.quantity);
+        const candidates = reqItem.saleItemId
+          ? sale.items.filter((si) => si.id === reqItem.saleItemId && si.productId === reqItem.productId)
+          : sale.items.filter((si) => si.productId === reqItem.productId);
+
+        if (candidates.length === 0) {
           throw new UnprocessableError('OVER_RETURN_QTY', 'Product is not part of this sale');
         }
-        const qtyToReturn = d(reqItem.quantity);
-        const maxReturnable = d(saleItem.quantity.toString()).minus(d(saleItem.returnedQty.toString()));
-        if (qtyToReturn.greaterThan(maxReturnable)) {
+
+        const totalAvailableForReq = candidates.reduce(
+          (sum, si) => sum.plus(remainingByItemId.get(si.id) ?? 0),
+          d(0)
+        );
+        if (qtyLeftToAllocate.greaterThan(totalAvailableForReq)) {
           throw new UnprocessableError(
             'OVER_RETURN_QTY',
-            `Cannot return ${qtyToReturn.toFixed(2)}; only ${maxReturnable.toFixed(2)} remaining`
+            `Cannot return ${qtyLeftToAllocate.toFixed(2)}; only ${totalAvailableForReq.toFixed(2)} remaining`
           );
         }
 
-        // Prorate net lineTotal proportionally to quantity sold
-        const effectiveUnitTotal = d(saleItem.lineTotal.toString()).div(d(saleItem.quantity.toString()));
-        const refundLineTotal = effectiveUnitTotal.times(qtyToReturn);
-        totalRefund = totalRefund.plus(refundLineTotal);
+        for (const si of candidates) {
+          if (qtyLeftToAllocate.lessThanOrEqualTo(0)) break;
+          const avail = remainingByItemId.get(si.id) ?? d(0);
+          if (avail.lessThanOrEqualTo(0)) continue;
 
-        returnItemsToCreate.push({
-          saleItemId: saleItem.id,
-          productId: saleItem.productId,
-          variantId: saleItem.variantId,
-          quantity: qtyToReturn.toFixed(4),
-          unitPrice: effectiveUnitTotal.toFixed(4),
-          lineTotal: refundLineTotal.toFixed(4),
-        });
+          const take = qtyLeftToAllocate.greaterThan(avail) ? avail : qtyLeftToAllocate;
+          remainingByItemId.set(si.id, avail.minus(take));
+          qtyLeftToAllocate = qtyLeftToAllocate.minus(take);
+          itemIncrements.set(si.id, (itemIncrements.get(si.id) ?? d(0)).plus(take));
 
+          // lineTotal already includes proportional orderDiscountPercent & tax (ADV-19)
+          const effectiveUnitTotal = d(si.lineTotal.toString()).div(d(si.quantity.toString()));
+          const refundLineTotal = effectiveUnitTotal.times(take);
+          totalRefund = totalRefund.plus(refundLineTotal);
+
+          returnItemsToCreate.push({
+            saleItemId: si.id,
+            productId: si.productId,
+            variantId: si.variantId,
+            quantity: take.toFixed(4),
+            unitPrice: effectiveUnitTotal.toFixed(4),
+            lineTotal: refundLineTotal.toFixed(4),
+          });
+        }
+      }
+
+      // Ironclad cap: cumulative returnedAmount cannot exceed totalAmount paid
+      const maxRemainingMoney = d(sale.totalAmount.toString()).minus(d(sale.returnedAmount.toString()));
+      if (totalRefund.greaterThan(maxRemainingMoney)) {
+        if (totalRefund.minus(maxRemainingMoney).lessThanOrEqualTo('0.05')) {
+          totalRefund = maxRemainingMoney;
+        } else {
+          throw new UnprocessableError(
+            'OVER_RETURN_QTY',
+            `Refund amount (${totalRefund.toFixed(2)}) exceeds remaining refundable paid balance (${maxRemainingMoney.toFixed(2)})`
+          );
+        }
+      }
+
+      for (const [siId, incQty] of itemIncrements.entries()) {
         await tx.posSaleItem.update({
-          where: { id: saleItem.id },
-          data: { returnedQty: d(saleItem.returnedQty.toString()).plus(qtyToReturn).toFixed(4) },
+          where: { id: siId },
+          data: { returnedQty: { increment: incQty.toFixed(4) } },
         });
       }
 
       const returnNumber = await nextDocumentNumber(tx, request.auth.organizationId, 'POS_RETURN', 'PRET');
 
-      // Financial refund
-      let finTxId: string | null = null;
-      const account = await resolveFinancialAccount(tx, request.auth.organizationId, sale.register, body.refundMethod);
-      if (account && totalRefund.greaterThan(0)) {
-        await tx.financialAccount.update({
-          where: { id: account.id },
-          data: { balance: d(account.balance.toString()).minus(totalRefund).toFixed(4) },
-        });
-        const finTx = await tx.financialTransaction.create({
-          data: {
-            organizationId: request.auth.organizationId,
-            accountId: account.id,
-            type: 'REFUND',
-            amount: totalRefund.toFixed(4),
-            currency: account.currency,
-            baseAmount: totalRefund.toFixed(4),
-            referenceType: 'POS_RETURN',
-            description: `POS Return ${returnNumber} (for ${sale.receiptNumber})`,
-            idempotencyKey: `pos-ret-fin:${returnNumber}`,
-            createdById: request.auth.userId,
-          },
-        });
-        finTxId = finTx.id;
-      }
-
+      // Global Lock Order #3: StockBalance BEFORE FinancialAccount (matches void & sale)
+      const sortedReturnStock = [...returnItemsToCreate].sort((a, b) => a.productId.localeCompare(b.productId));
       const createdReturn = await tx.posReturn.create({
         data: {
           organizationId: request.auth.organizationId,
           saleId: sale.id,
           shiftId: targetShift.id,
           returnNumber,
+          idempotencyKey: body.idempotencyKey ?? null,
           reason: body.reason,
           disposition: body.disposition,
           refundMethod: body.refundMethod,
           totalAmount: totalRefund.toFixed(4),
-          financialTxId: finTxId,
           createdById: request.auth.userId,
           items: { create: returnItemsToCreate },
         },
         include: { items: true },
       });
 
-      // Stock ledger update
-      for (let i = 0; i < returnItemsToCreate.length; i++) {
-        const ri = returnItemsToCreate[i];
+      for (let i = 0; i < sortedReturnStock.length; i++) {
+        const ri = sortedReturnStock[i];
         const prod = await tx.product.findUnique({
           where: { id: ri.productId },
           select: { purchasePrice: true, trackInventory: true },
@@ -945,7 +1157,6 @@ export async function posRoutes(app: FastifyInstance) {
             createdById: request.auth.userId,
           });
         } else {
-          // Record return then write-off so physical damage is audited in StockMovement without inflating sellable stock
           await applyStockMovement(tx, {
             organizationId: request.auth.organizationId,
             warehouseId: sale.register.warehouseId,
@@ -977,23 +1188,63 @@ export async function posRoutes(app: FastifyInstance) {
         }
       }
 
-      // Check whether sale is now fully or partially returned
+      // Global Lock Order #4: FinancialAccount AFTER StockBalance
+      let finTxId: string | null = null;
+      const account = await resolveFinancialAccount(tx, request.auth.organizationId, sale.register, body.refundMethod);
+      if (account && totalRefund.greaterThan(0)) {
+        const lockedAcc = await lockFinancialAccountForUpdate(tx, request.auth.organizationId, account.id);
+        if (lockedAcc) {
+          await tx.financialAccount.update({
+            where: { id: lockedAcc.id },
+            data: { balance: { decrement: totalRefund.toFixed(4) } },
+          });
+          const finTx = await tx.financialTransaction.create({
+            data: {
+              organizationId: request.auth.organizationId,
+              accountId: lockedAcc.id,
+              type: 'REFUND',
+              amount: totalRefund.toFixed(4),
+              currency: lockedAcc.currency,
+              baseAmount: totalRefund.toFixed(4),
+              referenceType: 'POS_RETURN',
+              referenceId: createdReturn.id,
+              description: `POS Return ${returnNumber} (for ${sale.receiptNumber})`,
+              idempotencyKey: `pos-ret-fin:${returnNumber}`,
+              createdById: request.auth.userId,
+            },
+          });
+          finTxId = finTx.id;
+          await tx.posReturn.update({
+            where: { id: createdReturn.id },
+            data: { financialTxId: finTxId },
+          });
+        }
+      }
+
       const updatedItems = await tx.posSaleItem.findMany({ where: { posSaleId: sale.id } });
-      const allReturned = updatedItems.every((it) => d(it.returnedQty.toString()).greaterThanOrEqualTo(d(it.quantity.toString())));
-      const newReturnedAmount = d(sale.returnedAmount.toString()).plus(totalRefund);
+      const allReturned = updatedItems.every((it) =>
+        d(it.returnedQty.toString()).greaterThanOrEqualTo(d(it.quantity.toString()))
+      );
 
       await tx.posSale.update({
         where: { id: sale.id },
         data: {
-          returnedAmount: newReturnedAmount.toFixed(4),
+          returnedAmount: { increment: totalRefund.toFixed(4) },
           status: allReturned ? 'RETURNED' : 'PARTIALLY_RETURNED',
         },
       });
 
+      if (sale.customerId) {
+        await tx.customer.update({
+          where: { id: sale.customerId },
+          data: { totalSpent: { decrement: totalRefund.toFixed(4) } },
+        });
+      }
+
       await tx.posShift.update({
         where: { id: targetShift.id },
         data: {
-          totalReturns: d(targetShift.totalReturns.toString()).plus(totalRefund).toFixed(4),
+          totalReturns: { increment: totalRefund.toFixed(4) },
         },
       });
 
@@ -1004,21 +1255,29 @@ export async function posRoutes(app: FastifyInstance) {
           entityType: 'PosReturn',
           entityId: createdReturn.id,
           action: 'CREATE',
-          afterJson: { returnNumber, totalAmount: totalRefund.toFixed(4), disposition: body.disposition },
+          afterJson: {
+            returnNumber,
+            totalAmount: totalRefund.toFixed(4),
+            disposition: body.disposition,
+            refundMethod: body.refundMethod,
+          },
         },
         tx
       );
 
-      return createdReturn;
+      return tx.posReturn.findUniqueOrThrow({
+        where: { id: createdReturn.id },
+        include: { items: true },
+      });
     });
 
     return reply.status(201).send({ success: true, data: ret });
   });
 
   // ============================================================================
-  // OFFLINE BATCH SYNC (IDEMPOTENT)
+  // OFFLINE BATCH SYNC (IDEMPOTENT & CONCURRENCY-SAFE)
   // ============================================================================
-  app.post('/pos/offline/sync', { preHandler: [authenticate, requirePermission(PERMISSIONS.POS_OPERATE)] }, async (request) => {
+  app.post('/pos/offline/sync', { preHandler: [authenticate, requirePermission(PERMISSIONS.POS_OFFLINE_SYNC)] }, async (request) => {
     const body = z
       .object({
         sales: z.array(saleCreateSchema).min(1).max(100),
@@ -1036,7 +1295,7 @@ export async function posRoutes(app: FastifyInstance) {
     for (const saleInput of body.sales) {
       try {
         const syncedSale = await prisma.$transaction(async (tx) => {
-          const sale = await processPosSale(tx, request.auth.organizationId, request.auth.userId, {
+          const sale = await processPosSale(tx, request.auth, {
             ...saleInput,
             isOffline: true,
           });
@@ -1051,6 +1310,7 @@ export async function posRoutes(app: FastifyInstance) {
               organizationId: request.auth.organizationId,
               registerId: saleInput.registerId,
               idempotencyKey: saleInput.idempotencyKey,
+              deviceId: saleInput.deviceId ?? null,
               payload: saleInput as unknown as object,
               status: 'SYNCED',
               syncedAt: new Date(),
@@ -1070,30 +1330,70 @@ export async function posRoutes(app: FastifyInstance) {
           receiptNumber: syncedSale.receiptNumber,
         });
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Sync failed';
-        try {
-          await prisma.posOfflineQueue.upsert({
+        // Handle P2002 race when two concurrent workers commit the same idempotencyKey simultaneously (ADV-06)
+        if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+          const committed = await prisma.posSale.findUnique({
             where: {
               organizationId_idempotencyKey: {
                 organizationId: request.auth.organizationId,
                 idempotencyKey: saleInput.idempotencyKey,
               },
             },
-            create: {
-              organizationId: request.auth.organizationId,
-              registerId: saleInput.registerId,
+          });
+          if (committed) {
+            await prisma.posOfflineQueue.updateMany({
+              where: {
+                organizationId: request.auth.organizationId,
+                idempotencyKey: saleInput.idempotencyKey,
+                status: { not: 'SYNCED' },
+              },
+              data: { status: 'SYNCED', syncedAt: new Date(), lastError: null },
+            });
+            results.push({
               idempotencyKey: saleInput.idempotencyKey,
-              payload: saleInput as unknown as object,
-              status: 'SYNC_FAILED',
-              retryCount: 1,
-              lastError: msg,
-            },
-            update: {
-              status: 'SYNC_FAILED',
-              retryCount: { increment: 1 },
-              lastError: msg,
+              status: 'SYNCED',
+              saleId: committed.id,
+              receiptNumber: committed.receiptNumber,
+            });
+            continue;
+          }
+        }
+
+        const msg = err instanceof Error ? err.message : 'Sync failed';
+        try {
+          const existingCommitted = await prisma.posSale.findUnique({
+            where: {
+              organizationId_idempotencyKey: {
+                organizationId: request.auth.organizationId,
+                idempotencyKey: saleInput.idempotencyKey,
+              },
             },
           });
+          if (!existingCommitted) {
+            await prisma.posOfflineQueue.upsert({
+              where: {
+                organizationId_idempotencyKey: {
+                  organizationId: request.auth.organizationId,
+                  idempotencyKey: saleInput.idempotencyKey,
+                },
+              },
+              create: {
+                organizationId: request.auth.organizationId,
+                registerId: saleInput.registerId,
+                idempotencyKey: saleInput.idempotencyKey,
+                deviceId: saleInput.deviceId ?? null,
+                payload: saleInput as unknown as object,
+                status: 'SYNC_FAILED',
+                retryCount: 1,
+                lastError: msg,
+              },
+              update: {
+                status: 'SYNC_FAILED',
+                retryCount: { increment: 1 },
+                lastError: msg,
+              },
+            });
+          }
         } catch {
           // Ignore queue log failure if registerId was invalid
         }

@@ -34,6 +34,7 @@ export async function analyticsRoutes(app: FastifyInstance) {
       financialExpenseAgg,
       stockBalances,
       issueMovements,
+      returnInMovements,
       recentOrders,
     ] = await Promise.all([
       prisma.salesInvoice.aggregate({
@@ -41,8 +42,8 @@ export async function analyticsRoutes(app: FastifyInstance) {
         _sum: { totalAmount: true, paidAmount: true },
       }),
       prisma.posSale.aggregate({
-        where: { organizationId: orgId, status: 'COMPLETED', ...dateFilter },
-        _sum: { totalAmount: true },
+        where: { organizationId: orgId, status: { in: ['COMPLETED', 'PARTIALLY_RETURNED'] }, ...dateFilter },
+        _sum: { totalAmount: true, returnedAmount: true },
         _count: true,
       }),
       prisma.financialAccount.findMany({
@@ -71,6 +72,10 @@ export async function analyticsRoutes(app: FastifyInstance) {
         where: { organizationId: orgId, movementType: 'ISSUE', ...dateFilter },
         select: { quantityDelta: true, unitCost: true },
       }),
+      prisma.stockMovement.findMany({
+        where: { organizationId: orgId, movementType: 'RETURN_IN', ...dateFilter },
+        select: { quantityDelta: true, unitCost: true },
+      }),
       prisma.customerOrder.findMany({
         where: { organizationId: orgId },
         include: { customer: { select: { name: true } } },
@@ -81,7 +86,9 @@ export async function analyticsRoutes(app: FastifyInstance) {
 
     const invoiceRev = d(salesInvoicesAgg._sum.totalAmount?.toString() ?? '0');
     const invoicePaid = d(salesInvoicesAgg._sum.paidAmount?.toString() ?? '0');
-    const posRev = d(posSalesAgg._sum.totalAmount?.toString() ?? '0');
+    const posGross = d(posSalesAgg._sum.totalAmount?.toString() ?? '0');
+    const posReturned = d(posSalesAgg._sum.returnedAmount?.toString() ?? '0');
+    const posRev = posGross.minus(posReturned);
     const totalRevenue = invoiceRev.plus(posRev);
     const accountsReceivable = invoiceRev.minus(invoicePaid);
 
@@ -89,6 +96,10 @@ export async function analyticsRoutes(app: FastifyInstance) {
     for (const m of issueMovements) {
       cogs = cogs.plus(d(m.quantityDelta.toString()).abs().times(d(m.unitCost.toString())));
     }
+    for (const m of returnInMovements) {
+      cogs = cogs.minus(d(m.quantityDelta.toString()).abs().times(d(m.unitCost.toString())));
+    }
+    if (cogs.isNegative()) cogs = d(0);
 
     const totalExpenses = d(financialExpenseAgg._sum.baseAmount?.toString() ?? '0');
     const grossProfit = totalRevenue.minus(cogs);

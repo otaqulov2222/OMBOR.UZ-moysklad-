@@ -2,6 +2,20 @@ const DB_NAME = 'ombor_pos_v1';
 const DB_VERSION = 1;
 const STORE_PRODUCTS = 'products_cache';
 const STORE_QUEUE = 'offline_sales';
+const DEVICE_ID_KEY = 'ombor_pos_device_id';
+
+export function getPosDeviceId(): string {
+  try {
+    let id = localStorage.getItem(DEVICE_ID_KEY);
+    if (!id) {
+      id = crypto.randomUUID();
+      localStorage.setItem(DEVICE_ID_KEY, id);
+    }
+    return id;
+  } catch {
+    return 'browser-unknown';
+  }
+}
 
 export interface CachedPosProduct {
   id: string;
@@ -28,6 +42,7 @@ export interface OfflineSaleRecord {
     shiftId: string;
     customerId?: string | null;
     idempotencyKey: string;
+    deviceId?: string;
     notes?: string;
     orderDiscountPercent?: number;
     isOffline: true;
@@ -75,6 +90,7 @@ export async function cachePosProducts(products: CachedPosProduct[]): Promise<vo
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(STORE_PRODUCTS, 'readwrite');
       const store = tx.objectStore(STORE_PRODUCTS);
+      store.clear();
       for (const p of products) {
         store.put(p);
       }
@@ -161,7 +177,9 @@ export async function markOfflineSaleFailed(idempotencyKey: string, error: strin
   db.close();
 }
 
-export async function syncOfflineSalesBatch(
+let inFlightSync = false;
+
+async function runSyncBatch(
   requester: <T>(path: string, options?: RequestInit) => Promise<T>
 ): Promise<{ syncedCount: number; failedCount: number }> {
   const queue = await getOfflineQueue();
@@ -185,4 +203,19 @@ export async function syncOfflineSalesBatch(
   }
 
   return { syncedCount: res.syncedCount, failedCount: res.failedCount };
+}
+
+export async function syncOfflineSalesBatch(
+  requester: <T>(path: string, options?: RequestInit) => Promise<T>
+): Promise<{ syncedCount: number; failedCount: number }> {
+  if (typeof navigator !== 'undefined' && navigator.locks) {
+    return navigator.locks.request('ombor_pos_offline_sync', () => runSyncBatch(requester));
+  }
+  if (inFlightSync) return { syncedCount: 0, failedCount: 0 };
+  inFlightSync = true;
+  try {
+    return await runSyncBatch(requester);
+  } finally {
+    inFlightSync = false;
+  }
 }

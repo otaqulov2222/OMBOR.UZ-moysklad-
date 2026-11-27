@@ -1480,42 +1480,47 @@ model PosCashMovement {
   type           String       // CASH_IN, CASH_OUT, COLLECTION
   amount         Decimal      @db.Decimal(19, 4)
   reason         String
+  idempotencyKey String?
   financialTxId  String?      @db.Uuid
   createdById    String?      @db.Uuid
   createdAt      DateTime     @default(now())
 
+  @@unique([organizationId, idempotencyKey])
   @@index([organizationId, shiftId])
 }
 
 model PosSale {
-  id               String       @id @default(uuid()) @db.Uuid
-  organizationId   String       @db.Uuid
-  organization     Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
-  registerId       String       @db.Uuid
-  register         PosRegister  @relation(fields: [registerId], references: [id], onDelete: Restrict)
-  shiftId          String       @db.Uuid
-  shift            PosShift     @relation(fields: [shiftId], references: [id], onDelete: Restrict)
-  customerId       String?      @db.Uuid
-  customer         Customer?    @relation(fields: [customerId], references: [id], onDelete: SetNull)
-  cashierId        String?      @db.Uuid
-  receiptNumber    String
-  idempotencyKey   String
-  subtotal         Decimal      @db.Decimal(19, 4)
-  discountAmount   Decimal      @default(0) @db.Decimal(19, 4)
-  taxAmount        Decimal      @default(0) @db.Decimal(19, 4)
-  totalAmount      Decimal      @db.Decimal(19, 4)
-  paidAmount       Decimal      @default(0) @db.Decimal(19, 4)
-  changeAmount     Decimal      @default(0) @db.Decimal(19, 4)
-  returnedAmount   Decimal      @default(0) @db.Decimal(19, 4)
-  status           String       @default("COMPLETED") // COMPLETED, PARTIALLY_RETURNED, RETURNED, VOIDED
-  notes            String?
-  voidedAt         DateTime?
-  voidedById       String?      @db.Uuid
-  voidReason       String?
-  isOffline        Boolean      @default(false)
-  syncStatus       String       @default("SYNCED") // SYNCED, PENDING_SYNC, SYNC_FAILED
-  offlineCreatedAt DateTime?
-  createdAt        DateTime     @default(now())
+  id                 String       @id @default(uuid()) @db.Uuid
+  organizationId     String       @db.Uuid
+  organization       Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  registerId         String       @db.Uuid
+  register           PosRegister  @relation(fields: [registerId], references: [id], onDelete: Restrict)
+  shiftId            String       @db.Uuid
+  shift              PosShift     @relation(fields: [shiftId], references: [id], onDelete: Restrict)
+  customerId         String?      @db.Uuid
+  customer           Customer?    @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  cashierId          String?      @db.Uuid
+  receiptNumber      String
+  idempotencyKey     String
+  subtotal           Decimal      @db.Decimal(19, 4)
+  discountAmount     Decimal      @default(0) @db.Decimal(19, 4)
+  taxAmount          Decimal      @default(0) @db.Decimal(19, 4)
+  totalAmount        Decimal      @db.Decimal(19, 4)
+  paidAmount         Decimal      @default(0) @db.Decimal(19, 4)
+  changeAmount       Decimal      @default(0) @db.Decimal(19, 4)
+  returnedAmount     Decimal      @default(0) @db.Decimal(19, 4)
+  status             String       @default("COMPLETED") // COMPLETED, PARTIALLY_RETURNED, RETURNED, VOIDED
+  notes              String?
+  voidedAt           DateTime?
+  voidedById         String?      @db.Uuid
+  voidReason         String?
+  isOffline          Boolean      @default(false)
+  syncStatus         String       @default("SYNCED") // SYNCED, PENDING_SYNC, SYNC_FAILED
+  offlineCreatedAt   DateTime?
+  deviceId           String?
+  hasPriceVariance   Boolean      @default(false)
+  priceVarianceNotes String?
+  createdAt          DateTime     @default(now())
 
   items    PosSaleItem[]
   payments PosPayment[]
@@ -1566,6 +1571,7 @@ model PosReturn {
   shiftId        String       @db.Uuid
   shift          PosShift     @relation(fields: [shiftId], references: [id], onDelete: Restrict)
   returnNumber   String
+  idempotencyKey String?
   reason         String
   disposition    String       @default("RESTOCK") // RESTOCK, WRITE_OFF
   refundMethod   String       @default("CASH") // CASH, CARD, QR, PAYME, CLICK, UZUM, BANK
@@ -1578,6 +1584,7 @@ model PosReturn {
   items PosReturnItem[]
 
   @@unique([organizationId, returnNumber])
+  @@unique([organizationId, idempotencyKey])
   @@index([organizationId, saleId])
   @@index([organizationId, shiftId])
 }
@@ -1601,6 +1608,7 @@ model PosOfflineQueue {
   registerId     String       @db.Uuid
   register       PosRegister  @relation(fields: [registerId], references: [id], onDelete: Restrict)
   idempotencyKey String
+  deviceId       String?
   payload        Json
   status         String       @default("PENDING_SYNC") // PENDING_SYNC, SYNCED, SYNC_FAILED
   retryCount     Int          @default(0)

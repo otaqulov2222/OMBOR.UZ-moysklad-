@@ -399,6 +399,8 @@ export const ru: {
     walkInCustomer: 'Случайный покупатель',
     recentSales: 'Последние продажи',
     shiftHistory: 'История смен',
+    nonFiscalNotice: 'НЕФИСКАЛЬНЫЙ ЧЕК — ОФД не подключён (Только внутренний учёт)',
+    manualGatewayNotice: 'Оплаты Payme / Click / Uzum фиксируются вручную (Шлюз не подключён)',
   },
   errors: {
     UNAUTHORIZED: 'Требуется авторизация',
@@ -424,6 +426,11 @@ export const ru: {
     SALE_ALREADY_VOIDED: 'Эта продажа уже аннулирована',
     SALE_ALREADY_RETURNED: 'По этой продаже уже оформлен возврат',
     OVER_RETURN_QTY: 'Количество возврата превышает проданное',
-    INVALID_PAYMENT_AMOUNT: 'Сумма оплаты меньше итого',
+    INVALID_PAYMENT_AMOUNT: 'Некорректная или недостаточная сумма оплаты',
+    PRICE_BELOW_MINIMUM: 'Цена не может быть ниже минимальной цены продажи',
+    REFUND_METHOD_MISMATCH: 'Способ возврата не соответствует исходной оплате',
+    CASHIER_MISMATCH: 'Эта смена принадлежит другому кассиру',
+    BRANCH_ACCESS_DENIED: 'Нет доступа к кассе другого филиала',
+    INSUFFICIENT_CASH: 'В кассе недостаточно наличных средств',
   },
 };

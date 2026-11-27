@@ -395,6 +395,8 @@ export const uz = {
     walkInCustomer: 'Oddiy mijoz',
     recentSales: 'Oxirgi sotuvlar',
     shiftHistory: 'Smenalar tarixi',
+    nonFiscalNotice: 'NOFISKAL CHEK — OFD ulanmagan (Faqat ichki hisob)',
+    manualGatewayNotice: 'Payme / Click / Uzum to‘lovlari qo‘lda qayd etiladi (Shlyuz ulanmagan)',
   },
   errors: {
     UNAUTHORIZED: 'Avtorizatsiya talab qilinadi',
@@ -420,7 +422,12 @@ export const uz = {
     SALE_ALREADY_VOIDED: 'Bu sotuv allaqachon bekor qilingan',
     SALE_ALREADY_RETURNED: 'Bu sotuv allaqachon qaytarilgan',
     OVER_RETURN_QTY: 'Qaytarish miqdori sotilgan miqdordan oshib ketdi',
-    INVALID_PAYMENT_AMOUNT: 'To‘lov summasi jami summadan kam',
+    INVALID_PAYMENT_AMOUNT: 'To‘lov summasi noto‘g‘ri yoki yetarli emas',
+    PRICE_BELOW_MINIMUM: 'Narx minimal sotuv narxidan past bo‘lishi mumkin emas',
+    REFUND_METHOD_MISMATCH: 'Qaytarish usuli asl to‘lov usuliga mos kelmaydi',
+    CASHIER_MISMATCH: 'Ushbu smena boshqa kassirga tegishli',
+    BRANCH_ACCESS_DENIED: 'Boshqa filial kassasiga ruxsat yo‘q',
+    INSUFFICIENT_CASH: 'Kassada yetarli naqd pul mavjud emas',
   },
 } as const;
 

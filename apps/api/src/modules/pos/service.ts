@@ -1,7 +1,8 @@
-import type { Prisma } from '@prisma/client';
-import { d } from '@ombor/shared';
+import { Prisma } from '@prisma/client';
+import { PERMISSIONS, d } from '@ombor/shared';
+import type { AuthContext } from '../../plugins/auth.js';
 import { nextDocumentNumber } from '../../lib/docSequence.js';
-import { ConflictError, NotFoundError, UnprocessableError } from '../../lib/errors.js';
+import { ConflictError, ForbiddenError, NotFoundError, UnprocessableError } from '../../lib/errors.js';
 import { recordAudit } from '../../lib/audit.js';
 import { applyStockMovement } from '../warehouse/service.js';
 
@@ -9,7 +10,7 @@ export interface PosSaleItemInput {
   productId: string;
   variantId?: string | null;
   quantity: string | number;
-  unitPrice: string | number;
+  unitPrice?: string | number;
   discount?: string | number;
   discountPercent?: string | number;
   taxPercent?: string | number;
@@ -26,12 +27,84 @@ export interface CreatePosSaleInput {
   shiftId: string;
   customerId?: string | null;
   idempotencyKey: string;
+  deviceId?: string;
   notes?: string;
   orderDiscountPercent?: string | number;
   isOffline?: boolean;
   offlineCreatedAt?: string;
   items: PosSaleItemInput[];
   payments: PosPaymentInput[];
+}
+
+export function isOrgWidePosAdmin(auth: AuthContext): boolean {
+  return (
+    auth.permissions.includes(PERMISSIONS.ORG_MANAGE) ||
+    auth.permissions.includes(PERMISSIONS.POS_SETTINGS)
+  );
+}
+
+export function assertBranchAccess(auth: AuthContext, targetBranchId: string) {
+  if (auth.branchId && !isOrgWidePosAdmin(auth) && auth.branchId !== targetBranchId) {
+    throw new ForbiddenError('Access denied for register or shift in another branch');
+  }
+}
+
+export function assertShiftCashierAccess(auth: AuthContext, shiftCashierId: string) {
+  if (shiftCashierId !== auth.userId && !isOrgWidePosAdmin(auth)) {
+    throw new ForbiddenError('This open shift belongs to another cashier');
+  }
+}
+
+/**
+ * Global Lock Order: PosShift -> PosSale -> StockBalance (sorted by productId) -> FinancialAccount (sorted by id)
+ * Consistently acquiring locks in this order prevents AB-BA deadlocks across sales, returns, voids, cash I/O, and shift closes.
+ */
+export async function lockShiftForUpdate(
+  tx: Prisma.TransactionClient,
+  organizationId: string,
+  shiftId: string
+) {
+  const rows = await tx.$queryRaw<Array<{ id: string }>>`
+    SELECT id FROM "PosShift"
+    WHERE id = ${shiftId}::uuid AND "organizationId" = ${organizationId}::uuid
+    FOR UPDATE
+  `;
+  if (rows.length === 0) return null;
+  return tx.posShift.findUnique({
+    where: { id: shiftId },
+    include: { register: true },
+  });
+}
+
+export async function lockSaleForUpdate(
+  tx: Prisma.TransactionClient,
+  organizationId: string,
+  saleId: string
+) {
+  const rows = await tx.$queryRaw<Array<{ id: string }>>`
+    SELECT id FROM "PosSale"
+    WHERE id = ${saleId}::uuid AND "organizationId" = ${organizationId}::uuid
+    FOR UPDATE
+  `;
+  if (rows.length === 0) return null;
+  return tx.posSale.findUnique({
+    where: { id: saleId },
+    include: { items: true, payments: true, register: true, shift: true },
+  });
+}
+
+export async function lockFinancialAccountForUpdate(
+  tx: Prisma.TransactionClient,
+  organizationId: string,
+  accountId: string
+) {
+  const rows = await tx.$queryRaw<Array<{ id: string }>>`
+    SELECT id FROM "FinancialAccount"
+    WHERE id = ${accountId}::uuid AND "organizationId" = ${organizationId}::uuid
+    FOR UPDATE
+  `;
+  if (rows.length === 0) return null;
+  return tx.financialAccount.findUnique({ where: { id: accountId } });
 }
 
 export async function resolveFinancialAccount(
@@ -68,7 +141,6 @@ export async function resolveFinancialAccount(
     if (bankAcc) return bankAcc;
   }
 
-  // Fallback to any active account so financial entries are always balanced
   return tx.financialAccount.findFirst({
     where: { organizationId, isActive: true },
     orderBy: { createdAt: 'asc' },
@@ -77,10 +149,11 @@ export async function resolveFinancialAccount(
 
 export async function processPosSale(
   tx: Prisma.TransactionClient,
-  organizationId: string,
-  userId: string,
+  auth: AuthContext,
   input: CreatePosSaleInput
 ) {
+  const { organizationId, userId } = auth;
+
   const existing = await tx.posSale.findUnique({
     where: {
       organizationId_idempotencyKey: {
@@ -92,30 +165,212 @@ export async function processPosSale(
   });
   if (existing) return existing;
 
+  // Enforce offline & discount permissions inside service layer as well
+  if (input.isOffline && !auth.permissions.includes(PERMISSIONS.POS_OFFLINE_SYNC)) {
+    throw new ForbiddenError('Missing required permission: pos:offline_sync');
+  }
+  const hasAnyDiscount =
+    d(input.orderDiscountPercent ?? 0).greaterThan(0) ||
+    input.items.some((i) => d(i.discount ?? 0).greaterThan(0) || d(i.discountPercent ?? 0).greaterThan(0));
+  if (hasAnyDiscount && !auth.permissions.includes(PERMISSIONS.POS_DISCOUNT)) {
+    throw new ForbiddenError('Missing required permission: pos:discount');
+  }
+
   const register = await tx.posRegister.findFirst({
     where: { id: input.registerId, organizationId, isActive: true },
   });
   if (!register) throw new NotFoundError('PosRegister');
+  assertBranchAccess(auth, register.branchId);
 
-  let shift = await tx.posShift.findFirst({
-    where: { id: input.shiftId, organizationId, registerId: register.id },
-  });
+  // Lock PosShift FIRST (Global Lock Order #1)
+  let shift = await lockShiftForUpdate(tx, organizationId, input.shiftId);
+  let reconciliationNote: string | null = null;
 
-  if (!shift && input.isOffline) {
-    // Fallback to currently open shift on this register if offline shift ID wasn't found
-    shift = await tx.posShift.findFirst({
+  if (!shift || shift.registerId !== register.id) {
+    if (!input.isOffline) throw new NotFoundError('PosShift');
+    // Offline fallback: route ONLY to an active OPEN shift on this register
+    const fallbackOpen = await tx.posShift.findFirst({
       where: { organizationId, registerId: register.id, status: 'OPEN' },
       orderBy: { openedAt: 'desc' },
     });
+    if (!fallbackOpen) throw new NotFoundError('PosShift');
+    shift = await lockShiftForUpdate(tx, organizationId, fallbackOpen.id);
+    if (!shift) throw new NotFoundError('PosShift');
+    reconciliationNote = `[Offline reconciled to open shift ${shift.shiftNumber ?? shift.id}]`;
   }
-  if (!shift) throw new NotFoundError('PosShift');
-  if (!input.isOffline && shift.status !== 'OPEN') {
-    throw new UnprocessableError('SHIFT_NOT_OPEN', 'POS shift is not open');
+
+  if (shift.status !== 'OPEN') {
+    if (!input.isOffline) {
+      throw new UnprocessableError('SHIFT_NOT_OPEN', 'POS shift is not open');
+    }
+    // Never mutate an already finalized CLOSED shift (ADV-31)
+    const activeOpen = await tx.posShift.findFirst({
+      where: { organizationId, registerId: register.id, status: 'OPEN' },
+      orderBy: { openedAt: 'desc' },
+    });
+    if (!activeOpen) {
+      throw new UnprocessableError(
+        'SHIFT_NOT_OPEN',
+        'Original shift is closed and no open shift is active on this register'
+      );
+    }
+    const closedShiftNum = shift.shiftNumber ?? shift.id;
+    shift = await lockShiftForUpdate(tx, organizationId, activeOpen.id);
+    if (!shift || shift.status !== 'OPEN') {
+      throw new UnprocessableError('SHIFT_NOT_OPEN', 'POS shift is not open');
+    }
+    reconciliationNote = `[Offline sale from closed shift ${closedShiftNum} reconciled to ${shift.shiftNumber ?? shift.id}]`;
   }
+
+  assertShiftCashierAccess(auth, shift.cashierId);
+
+  const canPriceOverride = auth.permissions.includes(PERMISSIONS.POS_PRICE_OVERRIDE);
+  const priceAuditLogs: Array<{
+    action: string;
+    productId: string;
+    sku: string;
+    catalogPrice: string;
+    appliedPrice: string;
+  }> = [];
 
   let subtotal = d(0);
   let lineDiscountTotal = d(0);
+  let hasPriceVariance = false;
+  const priceVarianceNotes: string[] = [];
+
+  interface IntermediateLine {
+    productId: string;
+    variantId: string | null;
+    productName: string;
+    sku: string;
+    quantity: string;
+    unitPrice: string;
+    gross: Prisma.Decimal;
+    lineDisc: Prisma.Decimal;
+    lineDiscPct: Prisma.Decimal;
+    netAfterLine: Prisma.Decimal;
+    taxPct: Prisma.Decimal;
+    trackInventory: boolean;
+    purchasePrice: string;
+  }
+
+  const intermediateLines: IntermediateLine[] = [];
+
+  for (const item of input.items) {
+    const prod = await tx.product.findFirst({
+      where: { id: item.productId, organizationId },
+      include: { taxRate: { select: { ratePercent: true } } },
+    });
+    if (!prod) throw new NotFoundError('Product');
+
+    const qty = d(item.quantity);
+    if (qty.lessThanOrEqualTo(0)) {
+      throw new UnprocessableError('VALIDATION_ERROR', 'Item quantity must be positive');
+    }
+
+    const catalogPrice = d(prod.salePrice.toString());
+    const minPrice = d(prod.minSalePrice.toString());
+    const configuredTax = d(prod.taxRate?.ratePercent?.toString() ?? '0');
+
+    const requestedPrice = item.unitPrice !== undefined ? d(item.unitPrice) : catalogPrice;
+    if (requestedPrice.isNegative()) {
+      throw new UnprocessableError('VALIDATION_ERROR', 'Unit price cannot be negative');
+    }
+
+    if (!requestedPrice.equals(catalogPrice)) {
+      if (!canPriceOverride) {
+        if (!input.isOffline) {
+          throw new ForbiddenError('Missing required permission: pos:price_override');
+        }
+        // Offline tampering protection: block below-minimum or zero-price overrides
+        if (
+          (minPrice.greaterThan(0) && requestedPrice.lessThan(minPrice)) ||
+          (catalogPrice.greaterThan(0) && requestedPrice.lessThanOrEqualTo(0))
+        ) {
+          throw new UnprocessableError(
+            'PRICE_BELOW_MINIMUM',
+            `Offline price ${requestedPrice.toFixed(2)} violates minimum allowed price for ${prod.sku}`
+          );
+        }
+        hasPriceVariance = true;
+        priceVarianceNotes.push(
+          `${prod.sku}: offline ${requestedPrice.toFixed(2)} vs catalog ${catalogPrice.toFixed(2)}`
+        );
+        priceAuditLogs.push({
+          action: 'OFFLINE_PRICE_VARIANCE',
+          productId: prod.id,
+          sku: prod.sku,
+          catalogPrice: catalogPrice.toFixed(4),
+          appliedPrice: requestedPrice.toFixed(4),
+        });
+      } else {
+        if (minPrice.greaterThan(0) && requestedPrice.lessThan(minPrice)) {
+          throw new UnprocessableError(
+            'PRICE_BELOW_MINIMUM',
+            `Price ${requestedPrice.toFixed(2)} is below minimum sale price (${minPrice.toFixed(2)})`
+          );
+        }
+        priceAuditLogs.push({
+          action: 'PRICE_OVERRIDE',
+          productId: prod.id,
+          sku: prod.sku,
+          catalogPrice: catalogPrice.toFixed(4),
+          appliedPrice: requestedPrice.toFixed(4),
+        });
+      }
+    }
+
+    const requestedTax = item.taxPercent !== undefined ? d(item.taxPercent) : configuredTax;
+    if (requestedTax.isNegative() || requestedTax.greaterThan(100)) {
+      throw new UnprocessableError('VALIDATION_ERROR', 'Tax percent must be between 0 and 100');
+    }
+    if (!requestedTax.equals(configuredTax) && !canPriceOverride) {
+      throw new ForbiddenError('Missing required permission: pos:price_override');
+    }
+
+    const gross = qty.times(requestedPrice);
+    const discPct = d(item.discountPercent ?? 0);
+    const flatDisc = d(item.discount ?? 0);
+    if (discPct.isNegative() || discPct.greaterThan(100) || flatDisc.isNegative()) {
+      throw new UnprocessableError('VALIDATION_ERROR', 'Discount cannot be negative or > 100%');
+    }
+    const rawDisc = discPct.greaterThan(0) ? gross.times(discPct).div(100) : flatDisc;
+    const clampedLineDisc = rawDisc.greaterThan(gross) ? gross : rawDisc;
+    const netAfterLine = gross.minus(clampedLineDisc);
+
+    subtotal = subtotal.plus(gross);
+    lineDiscountTotal = lineDiscountTotal.plus(clampedLineDisc);
+
+    intermediateLines.push({
+      productId: item.productId,
+      variantId: item.variantId ?? null,
+      productName: prod.name,
+      sku: prod.sku,
+      quantity: qty.toFixed(4),
+      unitPrice: requestedPrice.toFixed(4),
+      gross,
+      lineDisc: clampedLineDisc,
+      lineDiscPct: discPct,
+      netAfterLine,
+      taxPct: requestedTax,
+      trackInventory: prod.trackInventory,
+      purchasePrice: prod.purchasePrice.toString(),
+    });
+  }
+
+  // Proportionally allocate order-level discount across items BEFORE tax (ADV-19 & MED-02)
+  const orderDiscPct = d(input.orderDiscountPercent ?? 0);
+  if (orderDiscPct.isNegative() || orderDiscPct.greaterThan(100)) {
+    throw new UnprocessableError('VALIDATION_ERROR', 'Order discount must be between 0 and 100%');
+  }
+  const netBeforeOrderDisc = subtotal.minus(lineDiscountTotal);
+  const orderDiscTotal = orderDiscPct.greaterThan(0)
+    ? new Prisma.Decimal(netBeforeOrderDisc.times(orderDiscPct).div(100).toFixed(4))
+    : new Prisma.Decimal('0');
+
+  let remainingOrderDisc = d(orderDiscTotal.toString());
   let taxTotal = d(0);
+  let totalAmount = d(0);
 
   const preparedItems: Array<{
     productId: string;
@@ -133,55 +388,65 @@ export async function processPosSale(
     purchasePrice: string;
   }> = [];
 
-  for (const item of input.items) {
-    const prod = await tx.product.findFirst({
-      where: { id: item.productId, organizationId },
-      select: { id: true, name: true, sku: true, purchasePrice: true, trackInventory: true },
-    });
-    if (!prod) throw new NotFoundError('Product');
+  for (let idx = 0; idx < intermediateLines.length; idx++) {
+    const line = intermediateLines[idx];
+    let itemOrderDisc = d(0);
+    if (orderDiscTotal.greaterThan(0) && netBeforeOrderDisc.greaterThan(0)) {
+      if (idx === intermediateLines.length - 1) {
+        itemOrderDisc = remainingOrderDisc;
+      } else {
+        itemOrderDisc = d(
+          d(orderDiscTotal.toString())
+            .times(line.netAfterLine)
+            .div(netBeforeOrderDisc)
+            .toFixed(4)
+        );
+        if (itemOrderDisc.greaterThan(remainingOrderDisc)) {
+          itemOrderDisc = remainingOrderDisc;
+        }
+        remainingOrderDisc = remainingOrderDisc.minus(itemOrderDisc);
+      }
+    }
 
-    const qty = d(item.quantity);
-    const price = d(item.unitPrice);
-    const gross = qty.times(price);
-    const discPct = d(item.discountPercent ?? 0);
-    const flatDisc = d(item.discount ?? 0);
-    const discAmt = discPct.greaterThan(0) ? gross.times(discPct).div(100) : flatDisc;
-    const clampedDisc = discAmt.greaterThan(gross) ? gross : discAmt;
-    const net = gross.minus(clampedDisc);
-    const taxPct = d(item.taxPercent ?? 0);
-    const taxAmt = net.times(taxPct).div(100);
-    const lineTotal = net.plus(taxAmt);
+    const totalLineDiscount = line.lineDisc.plus(itemOrderDisc);
+    const netAfterAllDiscounts = line.netAfterLine.minus(itemOrderDisc);
+    const taxAmt = netAfterAllDiscounts.times(line.taxPct).div(100);
+    const lineTotal = netAfterAllDiscounts.plus(taxAmt);
 
-    subtotal = subtotal.plus(gross);
-    lineDiscountTotal = lineDiscountTotal.plus(clampedDisc);
     taxTotal = taxTotal.plus(taxAmt);
+    totalAmount = totalAmount.plus(lineTotal);
 
     preparedItems.push({
-      productId: item.productId,
-      variantId: item.variantId ?? null,
-      productName: prod.name,
-      sku: prod.sku,
-      quantity: qty.toFixed(4),
-      unitPrice: price.toFixed(4),
-      discount: clampedDisc.toFixed(4),
-      discountPercent: discPct.toFixed(4),
-      taxPercent: taxPct.toFixed(4),
+      productId: line.productId,
+      variantId: line.variantId,
+      productName: line.productName,
+      sku: line.sku,
+      quantity: line.quantity,
+      unitPrice: line.unitPrice,
+      discount: totalLineDiscount.toFixed(4),
+      discountPercent: line.lineDiscPct.toFixed(4),
+      taxPercent: line.taxPct.toFixed(4),
       taxAmount: taxAmt.toFixed(4),
       lineTotal: lineTotal.toFixed(4),
-      trackInventory: prod.trackInventory,
-      purchasePrice: prod.purchasePrice.toString(),
+      trackInventory: line.trackInventory,
+      purchasePrice: line.purchasePrice,
     });
   }
 
-  const orderDiscPct = d(input.orderDiscountPercent ?? 0);
-  const netBeforeOrderDisc = subtotal.minus(lineDiscountTotal);
-  const orderDiscAmt = orderDiscPct.greaterThan(0) ? netBeforeOrderDisc.times(orderDiscPct).div(100) : d(0);
-  const totalDiscount = lineDiscountTotal.plus(orderDiscAmt);
-  const totalAmount = netBeforeOrderDisc.minus(orderDiscAmt).plus(taxTotal);
+  const totalDiscount = lineDiscountTotal.plus(orderDiscTotal.toString());
 
+  // Payment validation (ADV-08, ADV-13)
   let paidAmount = d(0);
+  let cashPaid = d(0);
+  let nonCashPaid = d(0);
   for (const p of input.payments) {
-    paidAmount = paidAmount.plus(d(p.amount));
+    const amt = d(p.amount);
+    if (amt.lessThanOrEqualTo(0)) {
+      throw new UnprocessableError('VALIDATION_ERROR', 'Payment amount must be positive');
+    }
+    paidAmount = paidAmount.plus(amt);
+    if (p.method === 'CASH') cashPaid = cashPaid.plus(amt);
+    else nonCashPaid = nonCashPaid.plus(amt);
   }
 
   if (paidAmount.lessThan(totalAmount.minus('0.01'))) {
@@ -190,9 +455,23 @@ export async function processPosSale(
       `Paid amount (${paidAmount.toFixed(2)}) is less than total (${totalAmount.toFixed(2)})`
     );
   }
+  if (nonCashPaid.greaterThan(totalAmount.plus('0.01'))) {
+    throw new UnprocessableError(
+      'INVALID_PAYMENT_AMOUNT',
+      `Non-cash payments (${nonCashPaid.toFixed(2)}) cannot exceed sale total (${totalAmount.toFixed(2)})`
+    );
+  }
 
   const changeAmount = paidAmount.greaterThan(totalAmount) ? paidAmount.minus(totalAmount) : d(0);
+  if (changeAmount.greaterThan(cashPaid.plus('0.01'))) {
+    throw new UnprocessableError(
+      'INVALID_PAYMENT_AMOUNT',
+      'Change cannot exceed cash tendered'
+    );
+  }
+
   const receiptNumber = await nextDocumentNumber(tx, organizationId, 'POS_SALE', 'CHK');
+  const mergedNotes = [input.notes, reconciliationNote].filter(Boolean).join(' ') || null;
 
   const created = await tx.posSale.create({
     data: {
@@ -203,16 +482,19 @@ export async function processPosSale(
       cashierId: userId,
       receiptNumber,
       idempotencyKey: input.idempotencyKey,
+      deviceId: input.deviceId ?? null,
       subtotal: subtotal.toFixed(4),
       discountAmount: totalDiscount.toFixed(4),
       taxAmount: taxTotal.toFixed(4),
       totalAmount: totalAmount.toFixed(4),
       paidAmount: paidAmount.toFixed(4),
       changeAmount: changeAmount.toFixed(4),
-      notes: input.notes,
+      notes: mergedNotes,
       isOffline: Boolean(input.isOffline),
       syncStatus: 'SYNCED',
       offlineCreatedAt: input.offlineCreatedAt ? new Date(input.offlineCreatedAt) : null,
+      hasPriceVariance,
+      priceVarianceNotes: priceVarianceNotes.length > 0 ? priceVarianceNotes.join('; ') : null,
       items: {
         create: preparedItems.map(({ trackInventory: _t, purchasePrice: _p, ...rest }) => rest),
       },
@@ -220,72 +502,10 @@ export async function processPosSale(
     include: { items: true },
   });
 
-  // Process payments & financial ledger postings
-  let remainingChange = changeAmount;
-  let shiftCashDelta = d(0);
-  let shiftCardDelta = d(0);
-  let shiftOtherDelta = d(0);
-
-  for (let i = 0; i < input.payments.length; i++) {
-    const p = input.payments[i];
-    const amt = d(p.amount);
-    let netCollected = amt;
-    if (p.method === 'CASH' && remainingChange.greaterThan(0)) {
-      const changeDeduct = remainingChange.greaterThan(amt) ? amt : remainingChange;
-      netCollected = amt.minus(changeDeduct);
-      remainingChange = remainingChange.minus(changeDeduct);
-    }
-
-    let finTxId: string | null = null;
-    if (netCollected.greaterThan(0) && p.method !== 'LOYALTY') {
-      const account = await resolveFinancialAccount(tx, organizationId, register, p.method);
-      if (account) {
-        await tx.financialAccount.update({
-          where: { id: account.id },
-          data: { balance: d(account.balance.toString()).plus(netCollected).toFixed(4) },
-        });
-        const finTx = await tx.financialTransaction.create({
-          data: {
-            organizationId,
-            accountId: account.id,
-            type: 'INCOME',
-            amount: netCollected.toFixed(4),
-            currency: account.currency,
-            baseAmount: netCollected.toFixed(4),
-            referenceType: 'POS_SALE',
-            referenceId: created.id,
-            description: `POS Sale ${receiptNumber} (${p.method})`,
-            idempotencyKey: `pos-fin:${created.id}:${i}`,
-            createdById: userId,
-          },
-        });
-        finTxId = finTx.id;
-      }
-    }
-
-    await tx.posPayment.create({
-      data: {
-        posSaleId: created.id,
-        method: p.method,
-        amount: amt.toFixed(4),
-        reference: p.reference,
-        financialTxId: finTxId,
-        status: 'COMPLETED',
-      },
-    });
-
-    if (p.method === 'CASH') {
-      shiftCashDelta = shiftCashDelta.plus(netCollected);
-    } else if (['CARD', 'QR', 'PAYME', 'CLICK', 'UZUM', 'BANK'].includes(p.method)) {
-      shiftCardDelta = shiftCardDelta.plus(netCollected);
-    } else {
-      shiftOtherDelta = shiftOtherDelta.plus(netCollected);
-    }
-  }
-
-  // Deduct stock for physical items
-  for (let i = 0; i < preparedItems.length; i++) {
-    const item = preparedItems[i];
+  // Global Lock Order #3: StockBalance sorted deterministically by productId
+  const sortedStockItems = [...preparedItems].sort((a, b) => a.productId.localeCompare(b.productId));
+  for (let i = 0; i < sortedStockItems.length; i++) {
+    const item = sortedStockItems[i];
     if (!item.trackInventory) continue;
     await applyStockMovement(tx, {
       organizationId,
@@ -297,8 +517,99 @@ export async function processPosSale(
       unitCost: item.purchasePrice,
       referenceType: 'POS_SALE',
       referenceId: created.id,
-      idempotencyKey: `pos:${created.id}:${i}`,
+      idempotencyKey: `pos:${created.id}:${item.productId}:${i}`,
       createdById: userId,
+    });
+  }
+
+  // Global Lock Order #4: Resolve & lock FinancialAccount sorted by accountId
+  let remainingChange = changeAmount;
+  let shiftCashDelta = d(0);
+  let shiftCardDelta = d(0);
+  let shiftOtherDelta = d(0);
+
+  const preparedPayments: Array<{
+    idx: number;
+    method: PosPaymentInput['method'];
+    amt: ReturnType<typeof d>;
+    netCollected: ReturnType<typeof d>;
+    reference?: string;
+    accountId: string | null;
+  }> = [];
+
+  for (let i = 0; i < input.payments.length; i++) {
+    const p = input.payments[i];
+    const amt = d(p.amount);
+    let netCollected = amt;
+    if (p.method === 'CASH' && remainingChange.greaterThan(0)) {
+      const changeDeduct = remainingChange.greaterThan(amt) ? amt : remainingChange;
+      netCollected = amt.minus(changeDeduct);
+      remainingChange = remainingChange.minus(changeDeduct);
+    }
+    const acc =
+      netCollected.greaterThan(0) && p.method !== 'LOYALTY'
+        ? await resolveFinancialAccount(tx, organizationId, register, p.method)
+        : null;
+
+    preparedPayments.push({
+      idx: i,
+      method: p.method,
+      amt,
+      netCollected,
+      reference: p.reference,
+      accountId: acc?.id ?? null,
+    });
+
+    if (p.method === 'CASH') shiftCashDelta = shiftCashDelta.plus(netCollected);
+    else if (['CARD', 'QR', 'PAYME', 'CLICK', 'UZUM', 'BANK'].includes(p.method)) {
+      shiftCardDelta = shiftCardDelta.plus(netCollected);
+    } else {
+      shiftOtherDelta = shiftOtherDelta.plus(netCollected);
+    }
+  }
+
+  // Sort by accountId before locking FinancialAccount rows
+  const sortedPayments = [...preparedPayments].sort((a, b) =>
+    (a.accountId ?? '').localeCompare(b.accountId ?? '')
+  );
+
+  for (const p of sortedPayments) {
+    let finTxId: string | null = null;
+    if (p.accountId && p.netCollected.greaterThan(0)) {
+      const lockedAcc = await lockFinancialAccountForUpdate(tx, organizationId, p.accountId);
+      if (lockedAcc) {
+        await tx.financialAccount.update({
+          where: { id: lockedAcc.id },
+          data: { balance: { increment: p.netCollected.toFixed(4) } },
+        });
+        const finTx = await tx.financialTransaction.create({
+          data: {
+            organizationId,
+            accountId: lockedAcc.id,
+            type: 'INCOME',
+            amount: p.netCollected.toFixed(4),
+            currency: lockedAcc.currency,
+            baseAmount: p.netCollected.toFixed(4),
+            referenceType: 'POS_SALE',
+            referenceId: created.id,
+            description: `POS Sale ${receiptNumber} (${p.method})`,
+            idempotencyKey: `pos-fin:${created.id}:${p.idx}`,
+            createdById: userId,
+          },
+        });
+        finTxId = finTx.id;
+      }
+    }
+
+    await tx.posPayment.create({
+      data: {
+        posSaleId: created.id,
+        method: p.method,
+        amount: p.amt.toFixed(4),
+        reference: p.reference,
+        financialTxId: finTxId,
+        status: 'COMPLETED',
+      },
     });
   }
 
@@ -311,25 +622,40 @@ export async function processPosSale(
       await tx.customer.update({
         where: { id: customer.id },
         data: {
-          totalSpent: d(customer.totalSpent.toString()).plus(totalAmount).toFixed(4),
+          totalSpent: { increment: totalAmount.toFixed(4) },
           ordersCount: { increment: 1 },
         },
       });
     }
   }
 
-  // Update shift running totals
+  // Atomic SQL increment on locked PosShift (ADV-03)
   await tx.posShift.update({
     where: { id: shift.id },
     data: {
-      cashSales: d(shift.cashSales.toString()).plus(shiftCashDelta).toFixed(4),
-      cardSales: d(shift.cardSales.toString()).plus(shiftCardDelta).toFixed(4),
-      otherSales: d(shift.otherSales.toString()).plus(shiftOtherDelta).toFixed(4),
-      totalSales: d(shift.totalSales.toString()).plus(totalAmount).toFixed(4),
-      discountTotal: d(shift.discountTotal.toString()).plus(totalDiscount).toFixed(4),
-      taxTotal: d(shift.taxTotal.toString()).plus(taxTotal).toFixed(4),
+      cashSales: { increment: shiftCashDelta.toFixed(4) },
+      cardSales: { increment: shiftCardDelta.toFixed(4) },
+      otherSales: { increment: shiftOtherDelta.toFixed(4) },
+      totalSales: { increment: totalAmount.toFixed(4) },
+      discountTotal: { increment: totalDiscount.toFixed(4) },
+      taxTotal: { increment: taxTotal.toFixed(4) },
     },
   });
+
+  for (const log of priceAuditLogs) {
+    await recordAudit(
+      {
+        organizationId,
+        userId,
+        entityType: 'PosSale',
+        entityId: created.id,
+        action: log.action,
+        beforeJson: { productId: log.productId, sku: log.sku, salePrice: log.catalogPrice },
+        afterJson: { receiptNumber, appliedPrice: log.appliedPrice, isOffline: Boolean(input.isOffline) },
+      },
+      tx
+    );
+  }
 
   await recordAudit(
     {
@@ -338,7 +664,12 @@ export async function processPosSale(
       entityType: 'PosSale',
       entityId: created.id,
       action: input.isOffline ? 'OFFLINE_SYNC_CREATE' : 'CREATE',
-      afterJson: { receiptNumber, totalAmount: totalAmount.toFixed(4), shiftId: shift.id },
+      afterJson: {
+        receiptNumber,
+        totalAmount: totalAmount.toFixed(4),
+        shiftId: shift.id,
+        deviceId: input.deviceId ?? null,
+      },
     },
     tx
   );

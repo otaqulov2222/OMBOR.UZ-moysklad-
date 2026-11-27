@@ -34,6 +34,7 @@ import {
   cachePosProducts,
   getCachedPosProducts,
   getOfflineQueue,
+  getPosDeviceId,
   queueOfflineSale,
   syncOfflineSalesBatch,
   type CachedPosProduct,
@@ -195,8 +196,10 @@ export function PosPage() {
   const canDiscount = hasPermission(PERMISSIONS.POS_DISCOUNT);
   const canVoid = hasPermission(PERMISSIONS.POS_VOID);
   const canReturn = hasPermission(PERMISSIONS.POS_RETURN);
+  const canRefundOverride = hasPermission(PERMISSIONS.POS_REFUND);
   const canCashIo = hasPermission(PERMISSIONS.POS_CASH_IO);
   const canXReport = hasPermission(PERMISSIONS.POS_X_REPORT);
+  const [pendingCheckoutKey, setPendingCheckoutKey] = useState<string>(() => crypto.randomUUID());
 
   const refreshOfflineState = async () => {
     const [q, cached] = await Promise.all([getOfflineQueue(), getCachedPosProducts()]);
@@ -255,9 +258,10 @@ export function PosPage() {
       if (search.trim()) params.set('q', search.trim());
       if (selectedCategoryId) params.set('categoryId', selectedCategoryId);
       if (activeRegister?.warehouseId) params.set('warehouseId', activeRegister.warehouseId);
-      params.set('limit', '60');
+      const isFullCatalogFetch = !search.trim() && !selectedCategoryId;
+      params.set('limit', isFullCatalogFetch ? '500' : '60');
       const items = await apiRequest<CachedPosProduct[]>(`/pos/lookup?${params.toString()}`);
-      if (!search.trim() && !selectedCategoryId) {
+      if (isFullCatalogFetch) {
         cachePosProducts(items);
       }
       return items;
@@ -346,27 +350,37 @@ export function PosPage() {
   const cartTotals = useMemo(() => {
     let subtotal = d(0);
     let lineDiscount = d(0);
-    let taxTotal = d(0);
-
-    for (const item of cart) {
-      const calc = calcLineTotal(
-        item.quantity,
-        item.product.salePrice,
-        item.discountPercent,
-        item.product.taxPercent || 0
-      );
+    const lines = cart.map((item) => {
       const gross = d(item.quantity).times(d(item.product.salePrice));
+      const discAmt = gross.times(item.discountPercent || 0).div(100);
+      const netAfterLine = gross.minus(discAmt);
       subtotal = subtotal.plus(gross);
-      lineDiscount = lineDiscount.plus(calc.discountAmount);
-      taxTotal = taxTotal.plus(calc.taxAmount);
-    }
+      lineDiscount = lineDiscount.plus(discAmt);
+      return { netAfterLine, taxPct: d(item.product.taxPercent || 0) };
+    });
 
     const netBeforeOrder = subtotal.minus(lineDiscount);
     const orderDisc =
-      orderDiscountPercent > 0 ? netBeforeOrder.times(orderDiscountPercent).div(100) : d(0);
-    const totalDiscount = lineDiscount.plus(orderDisc);
-    const grandTotal = netBeforeOrder.minus(orderDisc).plus(taxTotal);
+      orderDiscountPercent > 0 ? d(netBeforeOrder.times(orderDiscountPercent).div(100).toFixed(4)) : d(0);
 
+    let taxTotal = d(0);
+    let grandTotal = d(0);
+    let remOrderDisc = orderDisc;
+    for (let i = 0; i < lines.length; i++) {
+      const l = lines[i];
+      let share = d(0);
+      if (orderDisc.greaterThan(0) && netBeforeOrder.greaterThan(0)) {
+        share = i === lines.length - 1 ? remOrderDisc : d(orderDisc.times(l.netAfterLine).div(netBeforeOrder).toFixed(4));
+        if (share.greaterThan(remOrderDisc)) share = remOrderDisc;
+        remOrderDisc = remOrderDisc.minus(share);
+      }
+      const net = l.netAfterLine.minus(share);
+      const tax = net.times(l.taxPct).div(100);
+      taxTotal = taxTotal.plus(tax);
+      grandTotal = grandTotal.plus(net).plus(tax);
+    }
+
+    const totalDiscount = lineDiscount.plus(orderDisc);
     return {
       subtotal: subtotal.toFixed(2),
       discount: totalDiscount.toFixed(2),
@@ -400,6 +414,10 @@ export function PosPage() {
     setCheckoutModal(true);
   };
 
+  useEffect(() => {
+    setPendingCheckoutKey(crypto.randomUUID());
+  }, [cart, orderDiscountPercent, customerId]);
+
   // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -420,7 +438,7 @@ export function PosPage() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  });
+  }, [openShift, canCashIo, cart.length, cartTotals.total]);
 
   // Mutations
   const openShiftMutation = useMutation({
@@ -444,12 +462,25 @@ export function PosPage() {
   const checkoutMutation = useMutation({
     mutationFn: async (lines: PaymentLine[]) => {
       if (!activeRegister || !openShift) throw new Error(t.pos.noOpenShift);
-      const idempotencyKey = crypto.randomUUID();
+      const idempotencyKey = pendingCheckoutKey;
+      const deviceId = getPosDeviceId();
+      const filteredPayments = lines
+        .filter((l) => Number(l.amount) > 0)
+        .map((l) => ({
+          method: l.method,
+          amount: l.amount,
+          reference: l.reference || undefined,
+        }));
+      const localPaid = filteredPayments.reduce((acc, p) => acc.plus(p.amount), d(0));
+      const localTotalDec = d(cartTotals.total);
+      const localChange = localPaid.greaterThan(localTotalDec) ? localPaid.minus(localTotalDec) : d(0);
+
       const payload = {
         registerId: activeRegister.id,
         shiftId: openShift.id,
         customerId: customerId || null,
         idempotencyKey,
+        deviceId,
         orderDiscountPercent: orderDiscountPercent || 0,
         items: cart.map((i) => ({
           productId: i.product.id,
@@ -458,51 +489,47 @@ export function PosPage() {
           discountPercent: i.discountPercent,
           taxPercent: Number(i.product.taxPercent || 0),
         })),
-        payments: lines
-          .filter((l) => Number(l.amount) > 0)
-          .map((l) => ({
-            method: l.method,
-            amount: l.amount,
-            reference: l.reference || undefined,
-          })),
+        payments: filteredPayments,
       };
+
+      const buildOfflineReceipt = (): SaleRecord => ({
+        id: idempotencyKey,
+        receiptNumber: `OFF-${idempotencyKey.slice(0, 6).toUpperCase()}`,
+        status: 'PENDING_SYNC',
+        subtotal: cartTotals.subtotal,
+        discountAmount: cartTotals.discount,
+        taxAmount: cartTotals.tax,
+        totalAmount: cartTotals.total,
+        paidAmount: localPaid.toFixed(2),
+        changeAmount: localChange.toFixed(2),
+        returnedAmount: '0',
+        isOffline: true,
+        createdAt: new Date().toISOString(),
+        items: cart.map((c, idx) => ({
+          id: `${idx}`,
+          productId: c.product.id,
+          productName: getProductTitle(c.product),
+          sku: c.product.sku,
+          quantity: String(c.quantity),
+          returnedQty: '0',
+          unitPrice: c.product.salePrice,
+          discount: '0',
+          lineTotal: calcLineTotal(c.quantity, c.product.salePrice, c.discountPercent, c.product.taxPercent || 0).total,
+        })),
+        payments: filteredPayments.map((l, idx) => ({ id: `${idx}`, method: l.method, amount: l.amount, status: 'PENDING' })),
+      });
 
       if (!isOnline) {
         await queueOfflineSale({
           idempotencyKey,
-          payload: { ...payload, isOffline: true, offlineCreatedAt: new Date().toISOString() },
+          payload: { ...payload, deviceId, isOffline: true, offlineCreatedAt: new Date().toISOString() },
           localTotal: cartTotals.total,
           itemNames: cart.map((i) => `${getProductTitle(i.product)} x${i.quantity}`),
           status: 'PENDING_SYNC',
           createdAt: new Date().toISOString(),
         });
         await refreshOfflineState();
-        return {
-          id: idempotencyKey,
-          receiptNumber: `OFF-${idempotencyKey.slice(0, 6).toUpperCase()}`,
-          status: 'PENDING_SYNC',
-          subtotal: cartTotals.subtotal,
-          discountAmount: cartTotals.discount,
-          taxAmount: cartTotals.tax,
-          totalAmount: cartTotals.total,
-          paidAmount: paymentSummary.paid,
-          changeAmount: paymentSummary.change,
-          returnedAmount: '0',
-          isOffline: true,
-          createdAt: new Date().toISOString(),
-          items: cart.map((c, idx) => ({
-            id: `${idx}`,
-            productId: c.product.id,
-            productName: getProductTitle(c.product),
-            sku: c.product.sku,
-            quantity: String(c.quantity),
-            returnedQty: '0',
-            unitPrice: c.product.salePrice,
-            discount: '0',
-            lineTotal: calcLineTotal(c.quantity, c.product.salePrice, c.discountPercent, c.product.taxPercent || 0).total,
-          })),
-          payments: lines.map((l, idx) => ({ id: `${idx}`, method: l.method, amount: l.amount, status: 'PENDING' })),
-        } as SaleRecord;
+        return buildOfflineReceipt();
       }
 
       try {
@@ -512,10 +539,9 @@ export function PosPage() {
         });
       } catch (err) {
         if (err instanceof TypeError) {
-          // Network unreachable — fallback to IndexedDB offline queue
           await queueOfflineSale({
             idempotencyKey,
-            payload: { ...payload, isOffline: true, offlineCreatedAt: new Date().toISOString() },
+            payload: { ...payload, deviceId, isOffline: true, offlineCreatedAt: new Date().toISOString() },
             localTotal: cartTotals.total,
             itemNames: cart.map((i) => `${getProductTitle(i.product)} x${i.quantity}`),
             status: 'PENDING_SYNC',
@@ -523,32 +549,7 @@ export function PosPage() {
           });
           await refreshOfflineState();
           setIsOnline(false);
-          return {
-            id: idempotencyKey,
-            receiptNumber: `OFF-${idempotencyKey.slice(0, 6).toUpperCase()}`,
-            status: 'PENDING_SYNC',
-            subtotal: cartTotals.subtotal,
-            discountAmount: cartTotals.discount,
-            taxAmount: cartTotals.tax,
-            totalAmount: cartTotals.total,
-            paidAmount: paymentSummary.paid,
-            changeAmount: paymentSummary.change,
-            returnedAmount: '0',
-            isOffline: true,
-            createdAt: new Date().toISOString(),
-            items: cart.map((c, idx) => ({
-              id: `${idx}`,
-              productId: c.product.id,
-              productName: getProductTitle(c.product),
-              sku: c.product.sku,
-              quantity: String(c.quantity),
-              returnedQty: '0',
-              unitPrice: c.product.salePrice,
-              discount: '0',
-              lineTotal: calcLineTotal(c.quantity, c.product.salePrice, c.discountPercent, c.product.taxPercent || 0).total,
-            })),
-            payments: lines.map((l, idx) => ({ id: `${idx}`, method: l.method, amount: l.amount, status: 'PENDING' })),
-          } as SaleRecord;
+          return buildOfflineReceipt();
         }
         throw err;
       }
@@ -558,6 +559,7 @@ export function PosPage() {
       setCart([]);
       setOrderDiscountPercent(0);
       setCustomerId('');
+      setPendingCheckoutKey(crypto.randomUUID());
       setReceiptSale(sale);
       qc.invalidateQueries({ queryKey: ['pos-products'] });
       qc.invalidateQueries({ queryKey: ['stock-balances'] });
@@ -575,7 +577,11 @@ export function PosPage() {
       const endpoint = cashIoModal === 'CASH_IN' ? 'cash-in' : 'cash-out';
       return apiRequest(`/pos/shifts/${openShift.id}/${endpoint}`, {
         method: 'POST',
-        body: JSON.stringify({ amount: cashIoAmount, reason: cashIoReason }),
+        body: JSON.stringify({
+          amount: cashIoAmount,
+          reason: cashIoReason,
+          idempotencyKey: crypto.randomUUID(),
+        }),
       });
     },
     onSuccess: () => {
@@ -644,14 +650,17 @@ export function PosPage() {
       const items = Object.entries(returnQtys)
         .filter(([, q]) => Number(q) > 0)
         .map(([productId, quantity]) => ({ productId, quantity: Number(quantity) }));
+      const origMethods = returnTarget.payments.map((p) => p.method);
       return apiRequest('/pos/returns', {
         method: 'POST',
         body: JSON.stringify({
           saleId: returnTarget.id,
           shiftId: openShift?.id,
+          idempotencyKey: crypto.randomUUID(),
           reason: returnReason,
           disposition: returnDisposition,
           refundMethod: returnMethod,
+          overrideMethod: !origMethods.includes(returnMethod) && canRefundOverride,
           items,
         }),
       });
@@ -1312,6 +1321,12 @@ export function PosPage() {
 
           {checkoutError && <p className="text-xs text-rose-500">{checkoutError}</p>}
 
+          {paymentLines.some((l) => ['PAYME', 'CLICK', 'UZUM', 'QR'].includes(l.method)) && (
+            <div className="p-2 rounded bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-[11px] text-amber-700 dark:text-amber-300">
+              {t.pos.manualGatewayNotice}
+            </div>
+          )}
+
           <div className="flex justify-end gap-2 pt-2">
             <Button type="button" variant="secondary" onClick={() => setCheckoutModal(false)}>
               {t.common.cancel}
@@ -1558,6 +1573,8 @@ export function PosPage() {
                         });
                         setReturnQtys(initial);
                         setReturnReason('');
+                        const firstMethod = (s.payments?.[0]?.method as PayMethod) || 'CASH';
+                        setReturnMethod(firstMethod);
                         setReturnTarget(s);
                       }}
                     >
@@ -1664,8 +1681,11 @@ export function PosPage() {
                   onChange={(e) => setReturnMethod(e.target.value as PayMethod)}
                   className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1.5"
                 >
-                  <option value="CASH">{t.pos.cash}</option>
-                  <option value="CARD">{t.pos.card}</option>
+                  {(['CASH', 'CARD', 'PAYME', 'CLICK', 'UZUM', 'QR', 'BANK'] as PayMethod[]).map((m) => (
+                    <option key={m} value={m}>
+                      {methodLabels[m]}
+                    </option>
+                  ))}
                 </select>
               </div>
             </div>
@@ -1705,6 +1725,9 @@ export function PosPage() {
                 </div>
                 <div className="text-[11px] text-slate-500">
                   {new Date(receiptSale.createdAt).toLocaleString()}
+                </div>
+                <div className="mt-1 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-sans font-semibold">
+                  {t.pos.nonFiscalNotice}
                 </div>
               </div>
               <div className="space-y-1 border-b border-dashed border-slate-300 pb-2 mb-2">
