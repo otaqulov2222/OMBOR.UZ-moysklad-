@@ -1,0 +1,19 @@
+{
+  "name": "ombor-erp",
+  "version": "1.0.0",
+  "private": true,
+  "workspaces": [
+    "packages/shared",
+    "apps/api",
+    "apps/web"
+  ],
+  "scripts": {
+    "dev:api": "npm --workspace=@ombor/api run dev",
+    "dev:web": "npm --workspace=@ombor/web run dev",
+    "build": "npm --workspace=@ombor/shared run build && npm --workspace=@ombor/api run build && npm --workspace=@ombor/web run build",
+    "test": "npm --workspace=@ombor/shared run test && npm --workspace=@ombor/api run test",
+    "db:generate": "npm --workspace=@ombor/api run db:generate",
+    "db:migrate": "npm --workspace=@ombor/api run db:migrate",
+    "db:seed": "npm --workspace=@ombor/api run db:seed"
+  }
+}
