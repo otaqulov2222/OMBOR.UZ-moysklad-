@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { ApiClientError } from '../lib/api';
+import { apiErrorMessage, resolveMessage, type ReactiveMessage } from '../lib/localizedMessage';
 import { Button, Card, Input } from '../components/ui';
 
 export function LoginPage() {
@@ -10,12 +10,12 @@ export function LoginPage() {
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [error, setError] = useState('');
+  const [error, setError] = useState<ReactiveMessage | null>(null);
   const [loading, setLoading] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError('');
+    setError(null);
     setLoading(true);
     try {
       if (mode === 'login') {
@@ -24,11 +24,7 @@ export function LoginPage() {
         await register({ organizationName, fullName, email, password });
       }
     } catch (err) {
-      if (err instanceof ApiClientError) {
-        setError(tError(err.code, err.message));
-      } else {
-        setError(t.common.errorOccurred);
-      }
+      setError(apiErrorMessage(err));
     } finally {
       setLoading(false);
     }
@@ -115,7 +111,7 @@ export function LoginPage() {
             label={t.auth.password}
             type="password"
             minLength={mode === 'register' ? 8 : 1}
-            placeholder={mode === 'register' ? (locale === 'ru' ? 'Минимум 8 символов' : 'Kamida 8 ta belgi') : ''}
+            placeholder={mode === 'register' ? t.auth.passwordMinLength : ''}
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             required
@@ -123,7 +119,7 @@ export function LoginPage() {
 
           {error && (
             <div className="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs text-rose-600 dark:text-rose-300">
-              {error}
+              {resolveMessage(error, t, tError)}
             </div>
           )}
 

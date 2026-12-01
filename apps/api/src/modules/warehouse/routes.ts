@@ -8,6 +8,27 @@ import { nextDocumentNumber } from '../../lib/docSequence.js';
 import { recordAudit } from '../../lib/audit.js';
 import { ConflictError, NotFoundError, UnprocessableError } from '../../lib/errors.js';
 import { applyStockMovement, reconcileStockBalances, reserveStock } from './service.js';
+import {
+  addInventoryCountItem,
+  approveInventoryCount,
+  cancelInventoryCount,
+  createInventoryCount,
+  getInventoryCountDetail,
+  listInventoryCounts,
+  saveInventoryCountLines,
+} from './inventoryCount.service.js';
+
+const nonNegativeNumeric = z.union([z.number(), z.string()]).superRefine((val, ctx) => {
+  const s = typeof val === 'number' ? String(val) : val.trim();
+  if (!/^\d+(\.\d+)?$/.test(s)) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Must be a valid non-negative number' });
+    return;
+  }
+  const num = Number(s);
+  if (!Number.isFinite(num) || num < 0) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Must be non-negative' });
+  }
+});
 
 const stockItemsSchema = z.object({
   warehouseId: z.string().uuid(),
@@ -96,7 +117,7 @@ export async function warehouseRoutes(app: FastifyInstance) {
         where,
         include: {
           warehouse: { select: { id: true, name: true } },
-          product: { select: { id: true, name: true, sku: true } },
+          product: { select: { id: true, name: true, nameUz: true, nameRu: true, sku: true } },
         },
         orderBy: { createdAt: 'desc' },
         skip: (query.page - 1) * query.limit,
@@ -667,15 +688,24 @@ export async function warehouseRoutes(app: FastifyInstance) {
   });
 
   // ============================================================================
-  // INVENTORY COUNTS (DRAFT -> COUNT -> APPROVE -> ADJUSTMENT MOVEMENTS)
+  // INVENTORY COUNTS (DRAFT/IN_PROGRESS -> PENDING_APPROVAL -> APPROVED / CANCELLED)
   // ============================================================================
   app.get('/inventory-counts', { preHandler: [authenticate, requirePermission(PERMISSIONS.WAREHOUSE_READ)] }, async (request) => {
-    const counts = await prisma.inventoryCount.findMany({
-      where: { organizationId: request.auth.organizationId },
-      include: { warehouse: { select: { id: true, name: true } }, items: true },
-      orderBy: { createdAt: 'desc' },
-    });
-    return { success: true, data: counts };
+    const query = z
+      .object({
+        warehouseId: z.string().uuid().optional(),
+        status: z.string().optional(),
+        search: z.string().optional(),
+      })
+      .parse(request.query);
+    const data = await listInventoryCounts(request.auth, query);
+    return { success: true, data };
+  });
+
+  app.get('/inventory-counts/:id', { preHandler: [authenticate, requirePermission(PERMISSIONS.WAREHOUSE_READ)] }, async (request) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
+    const data = await getInventoryCountDetail(id, request.auth);
+    return { success: true, data };
   });
 
   app.post('/inventory-counts', { preHandler: [authenticate, requirePermission(PERMISSIONS.WAREHOUSE_COUNT)] }, async (request, reply) => {
@@ -683,43 +713,21 @@ export async function warehouseRoutes(app: FastifyInstance) {
       .object({
         warehouseId: z.string().uuid(),
         isBlind: z.boolean().default(false),
+        includeAllProducts: z.boolean().optional(),
         productIds: z.array(z.string().uuid()).optional(),
         notes: z.string().optional(),
       })
       .parse(request.body);
 
-    const count = await prisma.$transaction(async (tx) => {
-      const countNumber = await nextDocumentNumber(tx, request.auth.organizationId, 'INVENTORY_COUNT', 'IC');
-      const balances = await tx.stockBalance.findMany({
-        where: {
-          organizationId: request.auth.organizationId,
-          warehouseId: body.warehouseId,
-          ...(body.productIds && body.productIds.length > 0 ? { productId: { in: body.productIds } } : {}),
-        },
-      });
+    const data = await createInventoryCount(request.auth, body);
+    return reply.status(201).send({ success: true, data });
+  });
 
-      return tx.inventoryCount.create({
-        data: {
-          organizationId: request.auth.organizationId,
-          warehouseId: body.warehouseId,
-          countNumber,
-          isBlind: body.isBlind,
-          status: 'IN_PROGRESS',
-          notes: body.notes,
-          createdById: request.auth.userId,
-          items: {
-            create: balances.map((b) => ({
-              productId: b.productId,
-              variantId: b.variantId,
-              systemQty: b.onHand,
-            })),
-          },
-        },
-        include: { items: true, warehouse: { select: { name: true } } },
-      });
-    });
-
-    return reply.status(201).send({ success: true, data: count });
+  app.post('/inventory-counts/:id/items', { preHandler: [authenticate, requirePermission(PERMISSIONS.WAREHOUSE_COUNT)] }, async (request, reply) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
+    const body = z.object({ productId: z.string().uuid() }).parse(request.body);
+    const data = await addInventoryCountItem(id, request.auth, body.productId);
+    return reply.status(201).send({ success: true, data });
   });
 
   app.patch('/inventory-counts/:id/lines', { preHandler: [authenticate, requirePermission(PERMISSIONS.WAREHOUSE_COUNT)] }, async (request) => {
@@ -729,80 +737,29 @@ export async function warehouseRoutes(app: FastifyInstance) {
         lines: z.array(
           z.object({
             itemId: z.string().uuid(),
-            countedQty: z.union([z.number().min(0), z.string()]),
+            countedQty: nonNegativeNumeric.nullable(),
+            notes: z.string().max(300).optional().nullable(),
           })
         ),
+        submitForApproval: z.boolean().optional(),
+        notes: z.string().max(500).optional().nullable(),
       })
       .parse(request.body);
 
-    const existing = await prisma.inventoryCount.findFirst({
-      where: { id, organizationId: request.auth.organizationId },
-      include: { items: true },
-    });
-    if (!existing) throw new NotFoundError('InventoryCount');
-    if (existing.status === 'APPROVED' || existing.status === 'CANCELLED') {
-      throw new UnprocessableError('INVALID_TRANSITION', `Count is already ${existing.status}`);
-    }
-
-    await prisma.$transaction(async (tx) => {
-      for (const l of body.lines) {
-        const item = existing.items.find((i) => i.id === l.itemId);
-        if (!item) continue;
-        const variance = d(l.countedQty).minus(d(item.systemQty.toString()));
-        await tx.inventoryCountItem.update({
-          where: { id: item.id },
-          data: { countedQty: String(l.countedQty), varianceQty: variance.toFixed(4) },
-        });
-      }
-      await tx.inventoryCount.update({ where: { id }, data: { status: 'PENDING_APPROVAL' } });
-    });
-
-    const updated = await prisma.inventoryCount.findUnique({ where: { id }, include: { items: true } });
-    return { success: true, data: updated };
+    const data = await saveInventoryCountLines(id, request.auth, body);
+    return { success: true, data };
   });
 
   app.post('/inventory-counts/:id/approve', { preHandler: [authenticate, requirePermission(PERMISSIONS.WAREHOUSE_COUNT_APPROVE)] }, async (request) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
+    const data = await approveInventoryCount(id, request.auth);
+    return { success: true, data };
+  });
 
-    const approved = await prisma.$transaction(async (tx) => {
-      const count = await tx.inventoryCount.findFirst({
-        where: { id, organizationId: request.auth.organizationId },
-        include: { items: true },
-      });
-      if (!count) throw new NotFoundError('InventoryCount');
-      if (count.status === 'APPROVED') {
-        throw new ConflictError('INVALID_TRANSITION', 'Count already approved');
-      }
-
-      for (let i = 0; i < count.items.length; i++) {
-        const item = count.items[i];
-        if (item.countedQty === null) continue;
-        const delta = d(item.countedQty.toString()).minus(d(item.systemQty.toString()));
-        if (delta.isZero()) continue;
-
-        await applyStockMovement(tx, {
-          organizationId: request.auth.organizationId,
-          warehouseId: count.warehouseId,
-          productId: item.productId,
-          variantId: item.variantId,
-          movementType: 'ADJUSTMENT',
-          quantityDelta: delta.toFixed(4),
-          referenceType: 'INVENTORY_COUNT',
-          referenceId: count.id,
-          idempotencyKey: `ic:${count.id}:item:${item.id}`,
-          notes: `Inventory count ${count.countNumber}`,
-          createdById: request.auth.userId,
-        });
-      }
-
-      return tx.inventoryCount.update({
-        where: { id: count.id },
-        data: { status: 'APPROVED', approvedById: request.auth.userId, approvedAt: new Date() },
-        include: { items: true },
-      });
-    });
-
-    return { success: true, data: approved };
+  app.post('/inventory-counts/:id/cancel', { preHandler: [authenticate, requirePermission(PERMISSIONS.WAREHOUSE_COUNT)] }, async (request) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
+    const data = await cancelInventoryCount(id, request.auth);
+    return { success: true, data };
   });
 
   // ============================================================================

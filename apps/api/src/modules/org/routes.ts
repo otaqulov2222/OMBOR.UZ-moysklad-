@@ -115,8 +115,8 @@ export async function orgRoutes(app: FastifyInstance) {
         branch: true,
         zones: { orderBy: { code: 'asc' } },
         locations: { include: { zoneRef: { select: { id: true, name: true, code: true } } }, orderBy: { code: 'asc' } },
-        stockBalances: { include: { product: { select: { id: true, name: true, sku: true, purchasePrice: true } } } },
-        stockMovements: { include: { product: { select: { name: true, sku: true } } }, orderBy: { createdAt: 'desc' }, take: 30 },
+        stockBalances: { include: { product: { select: { id: true, name: true, nameUz: true, nameRu: true, sku: true, purchasePrice: true } } } },
+        stockMovements: { include: { product: { select: { name: true, nameUz: true, nameRu: true, sku: true } } }, orderBy: { createdAt: 'desc' }, take: 30 },
         inventoryCounts: { orderBy: { createdAt: 'desc' }, take: 20 },
       },
     });

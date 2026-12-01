@@ -15,7 +15,8 @@ import {
   UserPlus,
 } from 'lucide-react';
 import { formatCurrency, localizeSystemName, PERMISSIONS } from '@ombor/shared';
-import { ApiClientError, apiRequest } from '../lib/api';
+import { apiRequest } from '../lib/api';
+import { apiErrorMessage, resolveMessage, type ReactiveMessage } from '../lib/localizedMessage';
 import { useAuth } from '../context/AuthContext';
 import { Badge, Button, Input, Modal } from './ui';
 
@@ -165,7 +166,7 @@ export function QuickActionsModal({
   const currency = profile?.organization.defaultCurrency ?? 'UZS';
   const numLocale = locale === 'ru' ? 'ru-RU' : 'uz-UZ';
 
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<ReactiveMessage | null>(null);
   const [productSearch, setProductSearch] = useState('');
   const [productId, setProductId] = useState('');
   const [warehouseId, setWarehouseId] = useState('');
@@ -348,10 +349,11 @@ export function QuickActionsModal({
         });
       }
       if (action === 'inventoryCount') {
-        return apiRequest('/inventory-counts', {
+        const created = await apiRequest<{ id: string }>('/inventory-counts', {
           method: 'POST',
-          body: JSON.stringify({ warehouseId: activeWarehouseId, isBlind }),
+          body: JSON.stringify({ warehouseId: activeWarehouseId, isBlind, includeAllProducts: true }),
         });
+        return { __navigateTo: `/inventory-counts/${created.id}` };
       }
       if (action === 'createPurchase') {
         return apiRequest('/purchase-orders', {
@@ -403,7 +405,7 @@ export function QuickActionsModal({
       }
       throw new Error(t.common.errorOccurred);
     },
-    onSuccess: () => {
+    onSuccess: (res) => {
       invalidateAll();
       setProdName('');
       setProdSku('');
@@ -411,15 +413,12 @@ export function QuickActionsModal({
       setPartyPhone('');
       setAmount('');
       onClose();
+      if (res && typeof res === 'object' && '__navigateTo' in res && typeof res.__navigateTo === 'string') {
+        navigate(res.__navigateTo);
+      }
     },
     onError: (err: unknown) => {
-      setErrorMsg(
-        err instanceof ApiClientError
-          ? tError(err.code, err.message)
-          : err instanceof Error
-          ? err.message
-          : t.common.errorOccurred
-      );
+      setErrorMsg(apiErrorMessage(err));
     },
   });
 
@@ -766,7 +765,7 @@ export function QuickActionsModal({
 
           {errorMsg && (
             <div className="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs text-rose-600 dark:text-rose-300">
-              {errorMsg}
+              {resolveMessage(errorMsg, t, tError)}
             </div>
           )}
 

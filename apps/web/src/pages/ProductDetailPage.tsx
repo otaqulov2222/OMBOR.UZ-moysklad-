@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, Printer, Plus } from 'lucide-react';
-import { formatCurrency } from '@ombor/shared';
+import { formatCurrency, localizeStatus, localizeSystemName } from '@ombor/shared';
 import { apiRequest } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
 import { Badge, Button, Card, Input, PageHeader } from '../components/ui';
@@ -124,7 +124,7 @@ export function ProductDetailPage() {
             <div><span className="text-slate-400">{t.common.nameRu}:</span> <strong>{product.nameRu || product.name}</strong></div>
             <div><span className="text-slate-400">{t.catalog.sku}:</span> <strong>{product.sku}</strong></div>
             <div><span className="text-slate-400">{t.catalog.barcode}:</span> <strong>{product.barcode || '—'}</strong></div>
-            <div><span className="text-slate-400">{t.catalog.productType}:</span> <Badge color="indigo">{product.type}</Badge></div>
+            <div><span className="text-slate-400">{t.catalog.productType}:</span> <Badge color="indigo">{localizeStatus(product.type, locale)}</Badge></div>
             <div><span className="text-slate-400">{t.catalog.minStock}:</span> <strong>{product.minStock}</strong></div>
           </div>
         )}
@@ -172,7 +172,7 @@ export function ProductDetailPage() {
             {product.priceHistory.map((h) => (
               <div key={h.id} className="flex justify-between py-1 border-b border-slate-100 dark:border-slate-800">
                 <span>{h.field}: {h.oldPrice} → {h.newPrice}</span>
-                <span className="text-slate-400">{new Date(h.createdAt).toLocaleString()}</span>
+                <span className="text-slate-400">{new Date(h.createdAt).toLocaleString(numLocale)}</span>
               </div>
             ))}
           </div>
@@ -211,7 +211,7 @@ export function ProductDetailPage() {
             <tbody>
               {product.stockBalances.map((b) => (
                 <tr key={b.id} className="border-b border-slate-100 dark:border-slate-800">
-                  <td className="py-2 font-medium">{b.warehouse.name}</td>
+                  <td className="py-2 font-medium">{localizeSystemName(b.warehouse.name, locale)}</td>
                   <td className="py-2 text-right">{b.onHand}</td>
                   <td className="py-2 text-right">{b.reserved}</td>
                 </tr>
@@ -233,9 +233,9 @@ export function ProductDetailPage() {
             <tbody>
               {product.stockMovements.map((m) => (
                 <tr key={m.id} className="border-b border-slate-100 dark:border-slate-800">
-                  <td className="py-2 text-slate-400">{new Date(m.createdAt).toLocaleString()}</td>
-                  <td className="py-2"><Badge>{m.movementType}</Badge></td>
-                  <td className="py-2">{m.warehouse.name}</td>
+                  <td className="py-2 text-slate-400">{new Date(m.createdAt).toLocaleString(numLocale)}</td>
+                  <td className="py-2"><Badge>{localizeStatus(m.movementType, locale)}</Badge></td>
+                  <td className="py-2">{localizeSystemName(m.warehouse.name, locale)}</td>
                   <td className="py-2 text-right font-semibold">{m.quantityDelta}</td>
                 </tr>
               ))}

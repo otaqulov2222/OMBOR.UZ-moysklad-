@@ -8,6 +8,7 @@ import { ProductsPage } from './pages/ProductsPage';
 import { ProductDetailPage } from './pages/ProductDetailPage';
 import { CategoriesPage, PriceListsPage, CatalogSettingsPage } from './pages/CatalogPages';
 import { WarehouseDetailPage, InventoryCountsPage, BatchesPage, InventoryReportsPage } from './pages/WmsPages';
+import { InventoryCountDetailPage } from './pages/InventoryCountDetailPage';
 import { InventoryPage } from './pages/InventoryPage';
 import { PosPage } from './pages/PosPage';
 import { PosSettingsPage } from './pages/PosSettingsPage';
@@ -61,6 +62,7 @@ function ProtectedRoutes() {
         <Route path="/warehouses/:id" element={<WarehouseDetailPage />} />
         <Route path="/inventory" element={<InventoryPage />} />
         <Route path="/inventory-counts" element={<InventoryCountsPage />} />
+        <Route path="/inventory-counts/:id" element={<InventoryCountDetailPage />} />
         <Route path="/batches" element={<BatchesPage />} />
         <Route path="/inventory-reports" element={<InventoryReportsPage />} />
         <Route path="/purchases" element={<ProcurementPage initialTab="orders" />} />

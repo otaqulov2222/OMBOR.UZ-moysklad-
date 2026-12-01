@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { formatCurrency, localizeStatus } from '@ombor/shared';
 import { apiRequest } from '../lib/api';
+import { apiErrorMessage, resolveMessage } from '../lib/localizedMessage';
 import { useAuth } from '../context/AuthContext';
 import { Badge, Button, Card, PageHeader } from '../components/ui';
 import {
@@ -39,7 +40,7 @@ interface DashboardData {
 }
 
 export function DashboardPage() {
-  const { profile, t, locale } = useAuth();
+  const { profile, t, tError, locale } = useAuth();
   const navigate = useNavigate();
   const currency = profile?.organization.defaultCurrency ?? 'UZS';
   const numLocale = locale === 'ru' ? 'ru-RU' : 'uz-UZ';
@@ -71,7 +72,7 @@ export function DashboardPage() {
       <div>
         <PageHeader title={t.dashboard.title} breadcrumbs={[t.common.appName, t.nav.dashboard]} />
         <Card className="p-6 text-sm text-rose-600">
-          {t.common.errorOccurred}: {error instanceof Error ? error.message : ''}
+          {resolveMessage(apiErrorMessage(error), t, tError)}
         </Card>
       </div>
     );

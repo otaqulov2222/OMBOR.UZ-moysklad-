@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus, Search, ArrowLeft } from 'lucide-react';
-import { formatCurrency } from '@ombor/shared';
+import { formatCurrency, localizeStatus } from '@ombor/shared';
 import { apiRequest } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
 import { Badge, Button, Card, EmptyState, Input, Modal, PageHeader } from '../components/ui';
@@ -80,7 +80,7 @@ export function CustomersListPage() {
                   <td className="py-2 px-3 font-medium text-indigo-600">
                     <button onClick={() => navigate(`/customers/${c.id}`)} className="hover:underline">{c.name}</button>
                   </td>
-                  <td className="py-2 px-3"><Badge>{c.type}</Badge></td>
+                  <td className="py-2 px-3"><Badge>{localizeStatus(c.type, locale)}</Badge></td>
                   <td className="py-2 px-3 text-slate-500">{c.phone || '—'}</td>
                   <td className="py-2 px-3 text-right tabular-nums text-amber-600 font-medium">{formatCurrency(c.debtBalance, currency, numLocale)}</td>
                   <td className="py-2 px-3 text-right tabular-nums">{formatCurrency(c.totalSpent, currency, numLocale)}</td>
@@ -167,10 +167,10 @@ export function CustomerDetailPage() {
             <div><span className="text-slate-400">{t.procurement.inn}:</span> <strong>{customer.inn || '—'}</strong></div>
           </div>
         )}
-        {tab === 'orders' && customer.orders.map((o) => <div key={o.id} className="py-2 border-b border-slate-100 dark:border-slate-800 flex justify-between"><span>{o.orderNumber}</span><Badge>{o.status}</Badge></div>)}
-        {tab === 'invoices' && customer.invoices.map((i) => <div key={i.id} className="py-2 border-b border-slate-100 dark:border-slate-800 flex justify-between"><span>{i.invoiceNumber}</span><Badge>{i.status}</Badge></div>)}
-        {tab === 'payments' && customer.payments.map((p) => <div key={p.id} className="py-2 border-b border-slate-100 dark:border-slate-800 flex justify-between"><span>{p.paymentNumber} ({p.method})</span><span>{formatCurrency(p.amount, currency, numLocale)}</span></div>)}
-        {tab === 'returns' && customer.returns.map((r) => <div key={r.id} className="py-2 border-b border-slate-100 dark:border-slate-800 flex justify-between"><span>{r.returnNumber}</span><Badge>{r.status}</Badge></div>)}
+        {tab === 'orders' && customer.orders.map((o) => <div key={o.id} className="py-2 border-b border-slate-100 dark:border-slate-800 flex justify-between"><span>{o.orderNumber}</span><Badge>{localizeStatus(o.status, locale)}</Badge></div>)}
+        {tab === 'invoices' && customer.invoices.map((i) => <div key={i.id} className="py-2 border-b border-slate-100 dark:border-slate-800 flex justify-between"><span>{i.invoiceNumber}</span><Badge>{localizeStatus(i.status, locale)}</Badge></div>)}
+        {tab === 'payments' && customer.payments.map((p) => <div key={p.id} className="py-2 border-b border-slate-100 dark:border-slate-800 flex justify-between"><span>{p.paymentNumber} ({localizeStatus(p.method, locale)})</span><span>{formatCurrency(p.amount, currency, numLocale)}</span></div>)}
+        {tab === 'returns' && customer.returns.map((r) => <div key={r.id} className="py-2 border-b border-slate-100 dark:border-slate-800 flex justify-between"><span>{r.returnNumber}</span><Badge>{localizeStatus(r.status, locale)}</Badge></div>)}
       </Card>
     </div>
   );

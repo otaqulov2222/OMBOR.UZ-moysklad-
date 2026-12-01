@@ -3,7 +3,8 @@ import { useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeftRight, MinusCircle, PlusCircle, Search } from 'lucide-react';
 import { localizeStatus, localizeSystemName, PERMISSIONS } from '@ombor/shared';
-import { ApiClientError, apiRequest } from '../lib/api';
+import { apiRequest } from '../lib/api';
+import { apiErrorMessage, dictMessage, resolveMessage, type ReactiveMessage } from '../lib/localizedMessage';
 import { useAuth } from '../context/AuthContext';
 import { Badge, Button, Card, EmptyState, Input, Modal, PageHeader } from '../components/ui';
 
@@ -54,8 +55,8 @@ export function InventoryPage() {
   const [quantity, setQuantity] = useState('1');
   const [unitCost, setUnitCost] = useState('0');
   const [reason, setReason] = useState('');
-  const [formError, setFormError] = useState<string | null>(null);
-  const [bannerMsg, setBannerMsg] = useState<string | null>(null);
+  const [formError, setFormError] = useState<ReactiveMessage | null>(null);
+  const [bannerMsg, setBannerMsg] = useState<ReactiveMessage | null>(null);
 
   const { data: balances = [] } = useQuery({
     queryKey: ['stock-balances'],
@@ -166,21 +167,16 @@ export function InventoryPage() {
     },
     onSuccess: () => {
       invalidateStock();
-      if (activeModal === 'receipt') setBannerMsg(t.uxExtra.stockReceiptDone);
-      else setBannerMsg(t.common.successSaved);
+      setBannerMsg(
+        dictMessage((tr) => (activeModal === 'receipt' ? tr.uxExtra.stockReceiptDone : tr.common.successSaved))
+      );
       setActiveModal(null);
       setReason('');
       setQuantity('1');
       setFormError(null);
     },
     onError: (err: unknown) => {
-      setFormError(
-        err instanceof ApiClientError
-          ? tError(err.code, err.message)
-          : err instanceof Error
-          ? err.message
-          : t.common.errorOccurred
-      );
+      setFormError(apiErrorMessage(err));
     },
   });
 
@@ -265,7 +261,7 @@ export function InventoryPage() {
 
       {bannerMsg && (
         <div className="p-3 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900 text-xs text-emerald-700 dark:text-emerald-300 flex justify-between items-center">
-          <span>{bannerMsg}</span>
+          <span>{resolveMessage(bannerMsg, t, tError)}</span>
           <button type="button" onClick={() => setBannerMsg(null)} className="underline">
             {t.common.close}
           </button>
@@ -553,7 +549,7 @@ export function InventoryPage() {
 
           {formError && (
             <div className="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs text-rose-600 dark:text-rose-300">
-              {formError}
+              {resolveMessage(formError, t, tError)}
             </div>
           )}
 

@@ -28,8 +28,9 @@ import {
   WifiOff,
   XCircle,
 } from 'lucide-react';
-import { calcLineTotal, d, formatCurrency, localizeSystemName, PERMISSIONS } from '@ombor/shared';
+import { calcLineTotal, d, formatCurrency, localizeStatus, localizeSystemName, localizeUnitShortName, PERMISSIONS } from '@ombor/shared';
 import { apiRequest } from '../lib/api';
+import { apiErrorMessage, dictMessage, resolveMessage, type ReactiveMessage } from '../lib/localizedMessage';
 import { useAuth } from '../context/AuthContext';
 import {
   cachePosProducts,
@@ -156,7 +157,7 @@ export function PosPage() {
   const [isOnline, setIsOnline] = useState<boolean>(() => navigator.onLine);
   const [offlineQueue, setOfflineQueue] = useState<OfflineSaleRecord[]>([]);
   const [cachedProducts, setCachedProducts] = useState<CachedPosProduct[]>([]);
-  const [syncMessage, setSyncMessage] = useState<string | null>(null);
+  const [syncMessage, setSyncMessage] = useState<ReactiveMessage | null>(null);
 
   // Modals state
   const [openShiftModal, setOpenShiftModal] = useState(false);
@@ -165,12 +166,12 @@ export function PosPage() {
 
   const [checkoutModal, setCheckoutModal] = useState(false);
   const [paymentLines, setPaymentLines] = useState<PaymentLine[]>([]);
-  const [checkoutError, setCheckoutError] = useState<string | null>(null);
+  const [checkoutError, setCheckoutError] = useState<ReactiveMessage | null>(null);
 
   const [cashIoModal, setCashIoModal] = useState<'CASH_IN' | 'CASH_OUT' | null>(null);
   const [cashIoAmount, setCashIoAmount] = useState('');
   const [cashIoReason, setCashIoReason] = useState('');
-  const [cashIoError, setCashIoError] = useState<string | null>(null);
+  const [cashIoError, setCashIoError] = useState<ReactiveMessage | null>(null);
 
   const [xReportModal, setXReportModal] = useState(false);
   const [xReportData, setXReportData] = useState<ShiftReport | null>(null);
@@ -238,10 +239,17 @@ export function PosPage() {
       setIsOnline(true);
       try {
         const res = await syncOfflineSalesBatch(apiRequest);
-        if (res.syncedCount > 0) {
-          setSyncMessage(`${t.pos.syncSuccess}: ${res.syncedCount}`);
+        if (res.syncedCount > 0 || res.failedCount > 0) {
+          setSyncMessage(
+            dictMessage((tr) =>
+              res.failedCount === 0
+                ? `${tr.pos.syncSuccess}: ${res.syncedCount}`
+                : `${tr.pos.syncSuccess}: ${res.syncedCount}, ${tr.pos.syncFailed}: ${res.failedCount}`
+            )
+          );
           qc.invalidateQueries({ queryKey: ['pos-sales'] });
           qc.invalidateQueries({ queryKey: ['pos-products'] });
+          qc.invalidateQueries({ queryKey: ['pos-registers'] });
         }
       } catch {
         // User can retry manually
@@ -249,14 +257,17 @@ export function PosPage() {
         refreshOfflineState();
       }
     };
-    const onOffline = () => setIsOnline(false);
+    const onOffline = () => {
+      setIsOnline(false);
+      refreshOfflineState();
+    };
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
     return () => {
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
     };
-  }, [qc, t.pos.syncSuccess]);
+  }, [qc]);
 
   const { data: registers = [] } = useQuery({
     queryKey: ['pos-registers'],
@@ -287,7 +298,8 @@ export function PosPage() {
       params.set('limit', isFullCatalogFetch ? '500' : '60');
       const items = await apiRequest<CachedPosProduct[]>(`/pos/lookup?${params.toString()}`);
       if (isFullCatalogFetch) {
-        cachePosProducts(items);
+        await cachePosProducts(items);
+        setCachedProducts(items);
       }
       return items;
     },
@@ -485,6 +497,7 @@ export function PosPage() {
   });
 
   const checkoutMutation = useMutation({
+    networkMode: 'always',
     mutationFn: async (lines: PaymentLine[]) => {
       if (!activeRegister || !openShift) throw new Error(t.pos.noOpenShift);
       const idempotencyKey = pendingCheckoutKey;
@@ -591,8 +604,7 @@ export function PosPage() {
       qc.invalidateQueries({ queryKey: ['pos-sales'] });
     },
     onError: (err: unknown) => {
-      const code = (err as { code?: string })?.code;
-      setCheckoutError(code ? tError(code, err instanceof Error ? err.message : undefined) : err instanceof Error ? err.message : t.common.errorOccurred);
+      setCheckoutError(apiErrorMessage(err));
     },
   });
 
@@ -616,8 +628,7 @@ export function PosPage() {
       qc.invalidateQueries({ queryKey: ['pos-registers'] });
     },
     onError: (err: unknown) => {
-      const code = (err as { code?: string })?.code;
-      setCashIoError(code ? tError(code, err instanceof Error ? err.message : undefined) : err instanceof Error ? err.message : t.common.errorOccurred);
+      setCashIoError(apiErrorMessage(err));
     },
   });
 
@@ -704,15 +715,17 @@ export function PosPage() {
     try {
       const res = await syncOfflineSalesBatch(apiRequest);
       setSyncMessage(
-        res.failedCount === 0
-          ? `${t.pos.syncSuccess}: ${res.syncedCount}`
-          : `${t.pos.syncSuccess}: ${res.syncedCount}, ${t.pos.syncFailed}: ${res.failedCount}`
+        dictMessage((tr) =>
+          res.failedCount === 0
+            ? `${tr.pos.syncSuccess}: ${res.syncedCount}`
+            : `${tr.pos.syncSuccess}: ${res.syncedCount}, ${tr.pos.syncFailed}: ${res.failedCount}`
+        )
       );
       await refreshOfflineState();
       qc.invalidateQueries({ queryKey: ['pos-sales'] });
       qc.invalidateQueries({ queryKey: ['pos-products'] });
     } catch (err) {
-      setSyncMessage(err instanceof Error ? err.message : t.pos.syncFailed);
+      setSyncMessage(apiErrorMessage(err, (tr) => tr.pos.syncFailed));
     }
   };
 
@@ -814,7 +827,7 @@ export function PosPage() {
 
       {syncMessage && (
         <div className="p-3 rounded-lg bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 text-xs text-indigo-700 dark:text-indigo-300 flex justify-between items-center">
-          <span>{syncMessage}</span>
+          <span>{resolveMessage(syncMessage, t, tError)}</span>
           <button onClick={() => setSyncMessage(null)} className="underline">{t.common.close}</button>
         </div>
       )}
@@ -950,7 +963,7 @@ export function PosPage() {
                                 : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
                             }`}
                           >
-                            {availNum} {p.unit?.shortName ?? ''}
+                            {availNum} {localizeUnitShortName(p.unit?.shortName, locale)}
                           </span>
                         )}
                       </div>
@@ -1354,7 +1367,7 @@ export function PosPage() {
                     next[idx] = { ...next[idx], reference: e.target.value };
                     setPaymentLines(next);
                   }}
-                  placeholder="Ref #"
+                  placeholder={t.pos.refPlaceholder}
                   className="col-span-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-2 text-xs"
                 />
                 {paymentLines.length > 1 && (
@@ -1423,7 +1436,7 @@ export function PosPage() {
 
           {checkoutError && (
             <div className="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs space-y-1.5">
-              <p className="text-rose-600 dark:text-rose-300">{checkoutError}</p>
+              <p className="text-rose-600 dark:text-rose-300">{resolveMessage(checkoutError, t, tError)}</p>
               {canReceipt && cart.some((c) => c.product.trackInventory && c.quantity > Number(c.product.available ?? 0)) && (
                 <Button
                   type="button"
@@ -1513,7 +1526,7 @@ export function PosPage() {
             onChange={(e) => setCashIoReason(e.target.value)}
             required
           />
-          {cashIoError && <p className="text-xs text-rose-500">{cashIoError}</p>}
+          {cashIoError && <p className="text-xs text-rose-500">{resolveMessage(cashIoError, t, tError)}</p>}
           <div className="flex justify-end gap-2 pt-2">
             <Button type="button" variant="secondary" onClick={() => setCashIoModal(null)}>
               {t.common.cancel}
@@ -1531,7 +1544,7 @@ export function PosPage() {
           <div className="space-y-3 text-xs">
             <div className="flex justify-between font-semibold">
               <span>{xReportData.shiftNumber}</span>
-              <span>{xReportData.register.name}</span>
+              <span>{localizeSystemName(xReportData.register.name, locale)}</span>
             </div>
             <div className="border-t border-b border-slate-200 dark:border-slate-800 py-2 space-y-1.5">
               <div className="flex justify-between"><span>{t.pos.openingCash}</span><span className="tabular-nums">{formatCurrency(xReportData.openingCash, currency, numLocale)}</span></div>
@@ -1669,11 +1682,11 @@ export function PosPage() {
                           : 'emerald'
                       }
                     >
-                      {s.status}
+                      {localizeStatus(s.status, locale)}
                     </Badge>
                   </div>
                   <div className="text-slate-400 mt-0.5">
-                    {new Date(s.createdAt).toLocaleString()} • {formatCurrency(s.totalAmount, currency, numLocale)}
+                    {new Date(s.createdAt).toLocaleString(numLocale)} • {formatCurrency(s.totalAmount, currency, numLocale)}
                   </div>
                 </div>
                 <div className="flex items-center gap-1.5">

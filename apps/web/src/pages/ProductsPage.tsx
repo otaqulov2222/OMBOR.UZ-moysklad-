@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus, Search, Archive, Download, Upload, RotateCcw } from 'lucide-react';
-import { formatCurrency } from '@ombor/shared';
+import { formatCurrency, localizeStatus } from '@ombor/shared';
 import { ApiClientError, apiRequest, getAccessToken } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
 import { Badge, Button, Card, EmptyState, Input, Modal, PageHeader } from '../components/ui';
@@ -294,7 +294,7 @@ export function ProductsPage() {
                         {p.category ? (locale === 'ru' ? p.category.nameRu || p.category.name : p.category.nameUz || p.category.name) : '—'}
                       </td>
                       <td className="py-2.5 px-3">
-                        <Badge color="indigo">{p.type}</Badge>
+                        <Badge color="indigo">{localizeStatus(p.type, locale)}</Badge>
                       </td>
                       <td className="py-2.5 px-3 text-right tabular-nums">
                         {p.purchasePrice ? formatCurrency(p.purchasePrice, currency, numLocale) : '—'}
@@ -364,12 +364,9 @@ export function ProductsPage() {
                 onChange={(e) => setForm({ ...form, type: e.target.value })}
                 className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm"
               >
-                <option value="SIMPLE">SIMPLE</option>
-                <option value="VARIANT_PARENT">VARIANT_PARENT</option>
-                <option value="BUNDLE">BUNDLE</option>
-                <option value="SERVICE">SERVICE</option>
-                <option value="MATERIAL">MATERIAL</option>
-                <option value="FINISHED_GOOD">FINISHED_GOOD</option>
+                {(['SIMPLE', 'VARIANT_PARENT', 'BUNDLE', 'SERVICE', 'MATERIAL', 'FINISHED_GOOD'] as const).map((pt) => (
+                  <option key={pt} value={pt}>{localizeStatus(pt, locale)}</option>
+                ))}
               </select>
             </div>
             <div className="space-y-1">
@@ -470,7 +467,7 @@ export function ProductsPage() {
                       <td className="p-2">{r.sku}</td>
                       <td className="p-2">{r.name}</td>
                       <td className="p-2">
-                        <Badge color={r.status === 'VALID' ? 'emerald' : 'rose'}>{r.status}</Badge>
+                        <Badge color={r.status === 'VALID' ? 'emerald' : 'rose'}>{localizeStatus(r.status, locale)}</Badge>
                       </td>
                     </tr>
                   ))}

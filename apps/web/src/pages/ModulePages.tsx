@@ -2,8 +2,9 @@ import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeftRight, Plus } from 'lucide-react';
-import { formatCurrency, localizeStatus, localizeSystemName, PERMISSIONS } from '@ombor/shared';
-import { ApiClientError, apiRequest } from '../lib/api';
+import { formatCurrency, localizeRoleName, localizeStatus, localizeSystemName, PERMISSIONS } from '@ombor/shared';
+import { apiRequest } from '../lib/api';
+import { apiErrorMessage, resolveMessage, type ReactiveMessage } from '../lib/localizedMessage';
 import { useAuth } from '../context/AuthContext';
 import { Badge, Button, Card, EmptyState, Input, Modal, PageHeader } from '../components/ui';
 
@@ -107,7 +108,7 @@ export function FinancePage() {
   const [description, setDescription] = useState('');
   const [accName, setAccName] = useState('');
   const [accType, setAccType] = useState<'CASH' | 'BANK' | 'PAYMENT_SYSTEM'>('BANK');
-  const [errMsg, setErrMsg] = useState<string | null>(null);
+  const [errMsg, setErrMsg] = useState<ReactiveMessage | null>(null);
 
   const { data: accounts = [] } = useQuery({
     queryKey: ['finance-accounts'],
@@ -146,13 +147,7 @@ export function FinancePage() {
       setErrMsg(null);
     },
     onError: (err: unknown) => {
-      setErrMsg(
-        err instanceof ApiClientError
-          ? tError(err.code, err.message)
-          : err instanceof Error
-          ? err.message
-          : t.common.errorOccurred
-      );
+      setErrMsg(apiErrorMessage(err));
     },
   });
 
@@ -175,13 +170,7 @@ export function FinancePage() {
       setErrMsg(null);
     },
     onError: (err: unknown) => {
-      setErrMsg(
-        err instanceof ApiClientError
-          ? tError(err.code, err.message)
-          : err instanceof Error
-          ? err.message
-          : t.common.errorOccurred
-      );
+      setErrMsg(apiErrorMessage(err));
     },
   });
 
@@ -302,7 +291,7 @@ export function FinancePage() {
           </div>
           <Input label={t.pos.amount} type="number" min="1" step="0.01" value={amount} onChange={(e) => setAmount(e.target.value)} required />
           <Input label={t.common.notes} value={description} onChange={(e) => setDescription(e.target.value)} />
-          {errMsg && <p className="text-xs text-rose-500">{errMsg}</p>}
+          {errMsg && <p className="text-xs text-rose-500">{resolveMessage(errMsg, t, tError)}</p>}
           <div className="flex justify-end gap-2">
             <Button type="button" variant="secondary" onClick={() => setTxModal(null)}>{t.common.cancel}</Button>
             <Button type="submit" disabled={txMutation.isPending}>{t.common.save}</Button>
@@ -339,7 +328,7 @@ export function FinancePage() {
           </div>
           <Input label={t.pos.amount} type="number" min="1" step="0.01" value={amount} onChange={(e) => setAmount(e.target.value)} required />
           <Input label={t.common.notes} value={description} onChange={(e) => setDescription(e.target.value)} />
-          {errMsg && <p className="text-xs text-rose-500">{errMsg}</p>}
+          {errMsg && <p className="text-xs text-rose-500">{resolveMessage(errMsg, t, tError)}</p>}
           <div className="flex justify-end gap-2">
             <Button type="button" variant="secondary" onClick={() => setTransferModal(false)}>{t.common.cancel}</Button>
             <Button type="submit" disabled={transferMutation.isPending}>{t.common.confirm}</Button>
@@ -426,7 +415,7 @@ export function EmployeesPage() {
   const [position, setPosition] = useState('');
   const [roleId, setRoleId] = useState('');
   const [branchId, setBranchId] = useState('');
-  const [errMsg, setErrMsg] = useState<string | null>(null);
+  const [errMsg, setErrMsg] = useState<ReactiveMessage | null>(null);
 
   const { data: employees = [] } = useQuery({
     queryKey: ['employees'],
@@ -473,13 +462,7 @@ export function EmployeesPage() {
       setErrMsg(null);
     },
     onError: (err: unknown) => {
-      setErrMsg(
-        err instanceof ApiClientError
-          ? tError(err.code, err.message)
-          : err instanceof Error
-          ? err.message
-          : t.common.errorOccurred
-      );
+      setErrMsg(apiErrorMessage(err));
     },
   });
 
@@ -514,10 +497,10 @@ export function EmployeesPage() {
                   <td className="py-2 px-3 font-medium">{e.user.fullName}</td>
                   <td className="py-2 px-3 text-slate-500">{e.user.email}</td>
                   <td className="py-2 px-3">
-                    <Badge color="indigo">{localizeStatus(e.role.name, locale)}</Badge>
+                    <Badge color="indigo">{localizeRoleName(e.role.name, locale)}</Badge>
                   </td>
                   <td className="py-2 px-3">{e.branch ? localizeSystemName(e.branch.name, locale) : t.employees.allBranches}</td>
-                  <td className="py-2 px-3">{e.position || '—'}</td>
+                  <td className="py-2 px-3">{e.position ? localizeRoleName(e.position, locale) : '—'}</td>
                 </tr>
               ))}
             </tbody>
@@ -540,7 +523,7 @@ export function EmployeesPage() {
                 required
               >
                 {roles.map((r) => (
-                  <option key={r.id} value={r.id}>{localizeStatus(r.name, locale)}</option>
+                  <option key={r.id} value={r.id}>{localizeRoleName(r.name, locale)}</option>
                 ))}
               </select>
             </div>
@@ -562,7 +545,7 @@ export function EmployeesPage() {
             <Input label={t.employees.phone} value={phone} onChange={(e) => setPhone(e.target.value)} />
             <Input label={t.employees.position} value={position} onChange={(e) => setPosition(e.target.value)} />
           </div>
-          {errMsg && <p className="text-xs text-rose-500">{errMsg}</p>}
+          {errMsg && <p className="text-xs text-rose-500">{resolveMessage(errMsg, t, tError)}</p>}
           <div className="flex justify-end gap-2">
             <Button type="button" variant="secondary" onClick={() => setOpen(false)}>{t.common.cancel}</Button>
             <Button type="submit" disabled={createEmp.isPending}>{t.common.create}</Button>

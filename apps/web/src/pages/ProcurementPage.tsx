@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus, ArrowLeft, CheckCircle2, PackageCheck, Printer } from 'lucide-react';
-import { formatCurrency } from '@ombor/shared';
+import { formatCurrency, localizeStatus, localizeSystemName } from '@ombor/shared';
 import { apiRequest } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
 import { Badge, Button, Card, EmptyState, Input, Modal, PageHeader } from '../components/ui';
@@ -35,7 +35,7 @@ export function ProcurementPage({ initialTab = 'orders' }: { initialTab?: 'order
 
   const { data: suppliers = [] } = useQuery({
     queryKey: ['suppliers-all'],
-    queryFn: () => apiRequest<Array<{ id: string; name: string }>>('/suppliers'),
+    queryFn: () => apiRequest<Array<{ id: string; name: string; nameUz?: string | null; nameRu?: string | null }>>('/suppliers'),
   });
   const { data: warehouses = [] } = useQuery({
     queryKey: ['warehouses-all'],
@@ -43,12 +43,16 @@ export function ProcurementPage({ initialTab = 'orders' }: { initialTab?: 'order
   });
   const { data: products = [] } = useQuery({
     queryKey: ['products-all'],
-    queryFn: () => apiRequest<Array<{ id: string; name: string; sku: string }>>('/products?limit=100'),
+    queryFn: () => apiRequest<Array<{ id: string; name: string; nameUz?: string | null; nameRu?: string | null; sku: string }>>('/products?limit=100'),
   });
   const { data: accounts = [] } = useQuery({
     queryKey: ['finance-accounts'],
     queryFn: () => apiRequest<Array<{ id: string; name: string; balance: string }>>('/finance/accounts'),
   });
+  const getSupplierLabel = (s: { name: string; nameUz?: string | null; nameRu?: string | null }) =>
+    locale === 'ru' ? s.nameRu || s.name : s.nameUz || s.name;
+  const getProductLabel = (p: { name: string; nameUz?: string | null; nameRu?: string | null }) =>
+    locale === 'ru' ? p.nameRu || p.name : p.nameUz || p.name;
 
   const { data: orders = [] } = useQuery({
     queryKey: ['purchase-orders'],
@@ -217,7 +221,7 @@ export function ProcurementPage({ initialTab = 'orders' }: { initialTab?: 'order
                       <button onClick={() => navigate(`/purchases/orders/${o.id}`)} className="hover:underline">{o.orderNumber}</button>
                     </td>
                     <td className="py-2 px-3">{o.supplier.name}</td>
-                    <td className="py-2 px-3"><Badge color="indigo">{o.status}</Badge></td>
+                    <td className="py-2 px-3"><Badge color="indigo">{localizeStatus(o.status, locale)}</Badge></td>
                     <td className="py-2 px-3 text-right tabular-nums">{formatCurrency(o.totalAmount, currency, numLocale)}</td>
                   </tr>
                 ))}
@@ -241,8 +245,8 @@ export function ProcurementPage({ initialTab = 'orders' }: { initialTab?: 'order
                 {requests.map((r) => (
                   <tr key={r.id} className="border-b border-slate-100 dark:border-slate-800">
                     <td className="py-2 px-3 font-medium">{r.requestNumber}</td>
-                    <td className="py-2 px-3"><Badge>{r.priority}</Badge></td>
-                    <td className="py-2 px-3"><Badge color="indigo">{r.status}</Badge></td>
+                    <td className="py-2 px-3"><Badge>{localizeStatus(r.priority, locale)}</Badge></td>
+                    <td className="py-2 px-3"><Badge color="indigo">{localizeStatus(r.status, locale)}</Badge></td>
                     <td className="py-2 px-3 text-right">
                       {['DRAFT', 'SUBMITTED'].includes(r.status) && (
                         <Button size="sm" variant="secondary" onClick={() => approvePr.mutate(r.id)}>
@@ -274,7 +278,7 @@ export function ProcurementPage({ initialTab = 'orders' }: { initialTab?: 'order
                   <tr key={i.id} className="border-b border-slate-100 dark:border-slate-800">
                     <td className="py-2 px-3 font-medium">{i.invoiceNumber}</td>
                     <td className="py-2 px-3">{i.supplier.name}</td>
-                    <td className="py-2 px-3"><Badge color={i.status === 'PAID' ? 'emerald' : 'indigo'}>{i.status}</Badge></td>
+                    <td className="py-2 px-3"><Badge color={i.status === 'PAID' ? 'emerald' : 'indigo'}>{localizeStatus(i.status, locale)}</Badge></td>
                     <td className="py-2 px-3 text-right tabular-nums">{formatCurrency(i.totalAmount, currency, numLocale)}</td>
                     <td className="py-2 px-3 text-right">
                       {i.status === 'DRAFT' && (
@@ -306,7 +310,7 @@ export function ProcurementPage({ initialTab = 'orders' }: { initialTab?: 'order
                     <td className="py-2 px-3 font-medium">{r.returnNumber}</td>
                     <td className="py-2 px-3">{r.supplier.name}</td>
                     <td className="py-2 px-3">{r.reason}</td>
-                    <td className="py-2 px-3"><Badge>{r.status}</Badge></td>
+                    <td className="py-2 px-3"><Badge>{localizeStatus(r.status, locale)}</Badge></td>
                     <td className="py-2 px-3 text-right">
                       {r.status !== 'COMPLETED' && (
                         <Button size="sm" variant="secondary" onClick={() => completeRet.mutate(r.id)}>{t.procurement.complete}</Button>
@@ -335,7 +339,7 @@ export function ProcurementPage({ initialTab = 'orders' }: { initialTab?: 'order
                   <tr key={p.id} className="border-b border-slate-100 dark:border-slate-800">
                     <td className="py-2 px-3 font-medium">{p.paymentNumber}</td>
                     <td className="py-2 px-3">{p.supplier.name}</td>
-                    <td className="py-2 px-3"><Badge color="emerald">{p.status}</Badge></td>
+                    <td className="py-2 px-3"><Badge color="emerald">{localizeStatus(p.status, locale)}</Badge></td>
                     <td className="py-2 px-3 text-right tabular-nums">{formatCurrency(p.amount, currency, numLocale)}</td>
                   </tr>
                 ))}
@@ -360,19 +364,19 @@ export function ProcurementPage({ initialTab = 'orders' }: { initialTab?: 'order
           <div className="space-y-1">
             <label className="text-xs font-medium">{t.nav.suppliers}</label>
             <select value={supplierId || suppliers[0]?.id || ''} onChange={(e) => setSupplierId(e.target.value)} className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm">
-              {suppliers.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+              {suppliers.map((s) => <option key={s.id} value={s.id}>{getSupplierLabel(s)}</option>)}
             </select>
           </div>
           <div className="space-y-1">
             <label className="text-xs font-medium">{t.nav.warehouses}</label>
             <select value={warehouseId || warehouses[0]?.id || ''} onChange={(e) => setWarehouseId(e.target.value)} className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm">
-              {warehouses.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
+              {warehouses.map((w) => <option key={w.id} value={w.id}>{localizeSystemName(w.name, locale)}</option>)}
             </select>
           </div>
           <div className="space-y-1">
             <label className="text-xs font-medium">{t.catalog.productName}</label>
             <select value={productId || products[0]?.id || ''} onChange={(e) => setProductId(e.target.value)} className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm">
-              {products.map((p) => <option key={p.id} value={p.id}>{p.name} ({p.sku})</option>)}
+              {products.map((p) => <option key={p.id} value={p.id}>{getProductLabel(p)} ({p.sku})</option>)}
             </select>
           </div>
           <div className="grid grid-cols-2 gap-3">
@@ -388,13 +392,13 @@ export function ProcurementPage({ initialTab = 'orders' }: { initialTab?: 'order
           <div className="space-y-1">
             <label className="text-xs font-medium">{t.nav.warehouses}</label>
             <select value={warehouseId || warehouses[0]?.id || ''} onChange={(e) => setWarehouseId(e.target.value)} className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm">
-              {warehouses.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
+              {warehouses.map((w) => <option key={w.id} value={w.id}>{localizeSystemName(w.name, locale)}</option>)}
             </select>
           </div>
           <div className="space-y-1">
             <label className="text-xs font-medium">{t.catalog.productName}</label>
             <select value={productId || products[0]?.id || ''} onChange={(e) => setProductId(e.target.value)} className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm">
-              {products.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+              {products.map((p) => <option key={p.id} value={p.id}>{getProductLabel(p)}</option>)}
             </select>
           </div>
           <Input label={t.common.quantity} type="number" value={qty} onChange={(e) => setQty(e.target.value)} required />
@@ -408,7 +412,7 @@ export function ProcurementPage({ initialTab = 'orders' }: { initialTab?: 'order
           <div className="space-y-1">
             <label className="text-xs font-medium">{t.nav.suppliers}</label>
             <select value={supplierId || suppliers[0]?.id || ''} onChange={(e) => setSupplierId(e.target.value)} className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm">
-              {suppliers.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+              {suppliers.map((s) => <option key={s.id} value={s.id}>{getSupplierLabel(s)}</option>)}
             </select>
           </div>
           <Input label={t.common.total} type="number" value={price} onChange={(e) => setPrice(e.target.value)} required />
@@ -421,13 +425,13 @@ export function ProcurementPage({ initialTab = 'orders' }: { initialTab?: 'order
           <div className="space-y-1">
             <label className="text-xs font-medium">{t.nav.suppliers}</label>
             <select value={supplierId || suppliers[0]?.id || ''} onChange={(e) => setSupplierId(e.target.value)} className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm">
-              {suppliers.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+              {suppliers.map((s) => <option key={s.id} value={s.id}>{getSupplierLabel(s)}</option>)}
             </select>
           </div>
           <div className="space-y-1">
             <label className="text-xs font-medium">{t.nav.finance}</label>
             <select value={accountId || accounts[0]?.id || ''} onChange={(e) => setAccountId(e.target.value)} className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm">
-              {accounts.map((a) => <option key={a.id} value={a.id}>{a.name} ({a.balance})</option>)}
+              {accounts.map((a) => <option key={a.id} value={a.id}>{localizeSystemName(a.name, locale)} ({a.balance})</option>)}
             </select>
           </div>
           <Input label={t.common.total} type="number" value={price} onChange={(e) => setPrice(e.target.value)} required />
@@ -440,19 +444,19 @@ export function ProcurementPage({ initialTab = 'orders' }: { initialTab?: 'order
           <div className="space-y-1">
             <label className="text-xs font-medium">{t.nav.suppliers}</label>
             <select value={supplierId || suppliers[0]?.id || ''} onChange={(e) => setSupplierId(e.target.value)} className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm">
-              {suppliers.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+              {suppliers.map((s) => <option key={s.id} value={s.id}>{getSupplierLabel(s)}</option>)}
             </select>
           </div>
           <div className="space-y-1">
             <label className="text-xs font-medium">{t.nav.warehouses}</label>
             <select value={warehouseId || warehouses[0]?.id || ''} onChange={(e) => setWarehouseId(e.target.value)} className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm">
-              {warehouses.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
+              {warehouses.map((w) => <option key={w.id} value={w.id}>{localizeSystemName(w.name, locale)}</option>)}
             </select>
           </div>
           <div className="space-y-1">
             <label className="text-xs font-medium">{t.catalog.productName}</label>
             <select value={productId || products[0]?.id || ''} onChange={(e) => setProductId(e.target.value)} className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm">
-              {products.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+              {products.map((p) => <option key={p.id} value={p.id}>{getProductLabel(p)}</option>)}
             </select>
           </div>
           <Input label={t.wms.reason} value={retReason} onChange={(e) => setRetReason(e.target.value)} required />
@@ -531,7 +535,7 @@ export function PurchaseOrderDetailPage() {
   return (
     <div className="space-y-5">
       <PageHeader
-        title={`${po.orderNumber} (${po.status})`}
+        title={`${po.orderNumber} (${localizeStatus(po.status, locale)})`}
         breadcrumbs={[t.common.appName, t.nav.purchases, po.orderNumber]}
         actions={
           <div className="flex gap-2">
@@ -585,7 +589,7 @@ export function PurchaseOrderDetailPage() {
                 <Button onClick={() => receivePo.mutate()}><PackageCheck className="w-4 h-4" /> {t.common.receive}</Button>
               </div>
             ) : (
-              <div className="text-slate-500">{po.status}</div>
+              <div className="text-slate-500">{localizeStatus(po.status, locale)}</div>
             )}
           </div>
         )}
@@ -594,13 +598,13 @@ export function PurchaseOrderDetailPage() {
             {po.invoices.map((inv) => (
               <div key={inv.id} className="py-2 flex justify-between">
                 <span>{inv.invoiceNumber}</span>
-                <Badge>{inv.status}</Badge>
+                <Badge>{localizeStatus(inv.status, locale)}</Badge>
               </div>
             ))}
           </div>
         )}
         {!['overview', 'products', 'receipts', 'invoices'].includes(tab) && (
-          <div className="text-slate-500">{po.supplier.name} — {po.status}</div>
+          <div className="text-slate-500">{po.supplier.name} — {localizeStatus(po.status, locale)}</div>
         )}
       </Card>
     </div>

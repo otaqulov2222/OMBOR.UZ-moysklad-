@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus, Search, ArrowLeft, Archive, RotateCcw } from 'lucide-react';
-import { formatCurrency } from '@ombor/shared';
+import { formatCurrency, localizeStatus } from '@ombor/shared';
 import { apiRequest } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
 import { Badge, Button, Card, EmptyState, Input, Modal, PageHeader } from '../components/ui';
@@ -293,7 +293,7 @@ export function SupplierDetailPage() {
                 <button className="text-indigo-600 hover:underline font-medium" onClick={() => navigate(`/purchases/orders/${po.id}`)}>{po.orderNumber}</button>
                 <div className="flex gap-2 items-center">
                   <span>{formatCurrency(po.totalAmount, currency, numLocale)}</span>
-                  <Badge>{po.status}</Badge>
+                  <Badge>{localizeStatus(po.status, locale)}</Badge>
                 </div>
               </div>
             ))}
@@ -322,7 +322,7 @@ export function SupplierDetailPage() {
             {supplier.contracts.map((c) => (
               <div key={c.id} className="py-2 flex justify-between border-b border-slate-100 dark:border-slate-800">
                 <span>{c.contractNumber} — {c.title}</span>
-                <Badge color="emerald">{c.status}</Badge>
+                <Badge color="emerald">{localizeStatus(c.status, locale)}</Badge>
               </div>
             ))}
           </div>
@@ -347,14 +347,16 @@ export function SupplierDetailPage() {
             {supplier.invoices.map((inv) => (
               <div key={inv.id} className="py-2 flex justify-between">
                 <span className="font-medium">{inv.invoiceNumber}</span>
-                <div className="flex gap-2"><Badge>{inv.status}</Badge><span>{formatCurrency(inv.totalAmount, currency, numLocale)}</span></div>
+                <div className="flex gap-2"><Badge>{localizeStatus(inv.status, locale)}</Badge><span>{formatCurrency(inv.totalAmount, currency, numLocale)}</span></div>
               </div>
             ))}
           </div>
         )}
         {(tab === 'products' || tab === 'activity' || tab === 'history') && (
           <div className="text-slate-500">
-            {tab === 'products' ? `${supplier.priceLists.length} items` : `${supplier.returns.length} returns`}
+            {tab === 'products'
+              ? `${t.procurement.priceLists}: ${supplier.priceLists.length}`
+              : `${t.procurement.returns}: ${supplier.returns.length}`}
           </div>
         )}
       </Card>

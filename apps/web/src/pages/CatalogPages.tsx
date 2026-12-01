@@ -1,7 +1,9 @@
 import React, { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus, Trash2 } from 'lucide-react';
-import { ApiClientError, apiRequest } from '../lib/api';
+import { localizeSystemName, localizeUnitShortName } from '@ombor/shared';
+import { apiRequest } from '../lib/api';
+import { apiErrorMessage, resolveMessage, type ReactiveMessage } from '../lib/localizedMessage';
 import { useAuth } from '../context/AuthContext';
 import { Badge, Button, Card, EmptyState, Input, Modal, PageHeader } from '../components/ui';
 
@@ -12,7 +14,7 @@ export function CategoriesPage() {
   const [nameUz, setNameUz] = useState('');
   const [nameRu, setNameRu] = useState('');
   const [parentId, setParentId] = useState('');
-  const [errMsg, setErrMsg] = useState('');
+  const [errMsg, setErrMsg] = useState<ReactiveMessage | null>(null);
 
   const { data: categories = [] } = useQuery({
     queryKey: ['categories'],
@@ -52,11 +54,11 @@ export function CategoriesPage() {
   const remove = useMutation({
     mutationFn: (id: string) => apiRequest(`/categories/${id}`, { method: 'DELETE' }),
     onSuccess: () => {
-      setErrMsg('');
+      setErrMsg(null);
       qc.invalidateQueries({ queryKey: ['categories'] });
     },
     onError: (err) => {
-      setErrMsg(err instanceof ApiClientError ? tError(err.code, err.message) : t.common.errorOccurred);
+      setErrMsg(apiErrorMessage(err));
     },
   });
 
@@ -73,7 +75,7 @@ export function CategoriesPage() {
       />
 
       {errMsg && (
-        <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/50 text-xs text-rose-600">{errMsg}</div>
+        <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/50 text-xs text-rose-600">{resolveMessage(errMsg, t, tError)}</div>
       )}
 
       <Card className="p-4">
@@ -217,7 +219,7 @@ export function PriceListsPage() {
 }
 
 export function CatalogSettingsPage() {
-  const { t } = useAuth();
+  const { t, locale } = useAuth();
   const qc = useQueryClient();
   const [brandName, setBrandName] = useState('');
   const [unitName, setUnitName] = useState('');
@@ -266,7 +268,7 @@ export function CatalogSettingsPage() {
           <div className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
             {units.map((u) => (
               <div key={u.id} className="py-2 flex justify-between">
-                <span>{u.name} ({u.shortName})</span>
+                <span>{localizeSystemName(u.name, locale)} ({localizeUnitShortName(u.shortName, locale)})</span>
                 <span className="text-slate-400">x{u.conversionFactor}</span>
               </div>
             ))}

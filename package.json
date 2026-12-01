@@ -12,6 +12,7 @@
     "dev:web": "npm --workspace=@ombor/web run dev",
     "build": "npm --workspace=@ombor/shared run build && npm --workspace=@ombor/api run build && npm --workspace=@ombor/web run build",
     "test": "npm --workspace=@ombor/shared run test && npm --workspace=@ombor/api run test",
+    "test:e2e": "npm --workspace=@ombor/web run test:e2e",
     "db:generate": "npm --workspace=@ombor/api run db:generate",
     "db:migrate": "npm --workspace=@ombor/api run db:migrate",
     "db:seed": "npm --workspace=@ombor/api run db:seed"

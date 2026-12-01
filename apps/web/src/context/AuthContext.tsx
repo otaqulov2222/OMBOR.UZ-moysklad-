@@ -136,7 +136,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setProfile({
       user: res.user,
       organization: res.organization,
-      role: { id: 'owner', name: locale === 'ru' ? 'Владелец' : 'Tashkilot egasi' },
+      role: { id: 'owner', name: 'Organization Owner' },
       permissions: res.permissions,
     });
   };

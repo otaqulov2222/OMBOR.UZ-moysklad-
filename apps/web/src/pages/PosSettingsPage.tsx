@@ -302,7 +302,7 @@ export function PosSettingsPage() {
               {shifts.map((s) => (
                 <tr key={s.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
                   <td className="py-2.5 px-4 font-medium">{s.shiftNumber || s.id.slice(0, 8)}</td>
-                  <td className="py-2.5 px-4">{s.register.name}</td>
+                  <td className="py-2.5 px-4">{localizeSystemName(s.register.name, locale)}</td>
                   <td className="py-2.5 px-4">
                     <Badge color={s.status === 'OPEN' ? 'emerald' : 'slate'}>
                       {s.status === 'OPEN' ? t.pos.shiftOpen : t.pos.shiftClosed}
@@ -319,7 +319,7 @@ export function PosSettingsPage() {
                       '-'
                     )}
                   </td>
-                  <td className="py-2.5 px-4 text-slate-400">{new Date(s.openedAt).toLocaleString()}</td>
+                  <td className="py-2.5 px-4 text-slate-400">{new Date(s.openedAt).toLocaleString(numLocale)}</td>
                   <td className="py-2.5 px-4 text-right">
                     <Button size="sm" variant="secondary" onClick={() => setSelectedShiftId(s.id)}>
                       {s.status === 'OPEN' ? t.pos.xReport : t.pos.zReport}
@@ -357,7 +357,7 @@ export function PosSettingsPage() {
                   </td>
                   <td className="py-2.5 px-4">{ret.reason}</td>
                   <td className="py-2.5 px-4 text-right tabular-nums font-medium">{formatCurrency(ret.totalAmount, currency, numLocale)}</td>
-                  <td className="py-2.5 px-4 text-slate-400">{new Date(ret.createdAt).toLocaleString()}</td>
+                  <td className="py-2.5 px-4 text-slate-400">{new Date(ret.createdAt).toLocaleString(numLocale)}</td>
                 </tr>
               ))}
             </tbody>
@@ -386,7 +386,7 @@ export function PosSettingsPage() {
           />
           {!editing && (
             <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">Filial</label>
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">{t.employees.branch}</label>
               <select
                 value={form.branchId}
                 onChange={(e) => setForm((f) => ({ ...f, branchId: e.target.value }))}
@@ -394,7 +394,7 @@ export function PosSettingsPage() {
                 required
               >
                 {branches.map((b) => (
-                  <option key={b.id} value={b.id}>{b.name}</option>
+                  <option key={b.id} value={b.id}>{localizeSystemName(b.name, locale)}</option>
                 ))}
               </select>
             </div>
@@ -408,7 +408,7 @@ export function PosSettingsPage() {
               required
             >
               {warehouses.map((w) => (
-                <option key={w.id} value={w.id}>{w.name}</option>
+                <option key={w.id} value={w.id}>{localizeSystemName(w.name, locale)}</option>
               ))}
             </select>
           </div>
@@ -422,7 +422,7 @@ export function PosSettingsPage() {
               >
                 <option value="">-</option>
                 {accounts.map((a) => (
-                  <option key={a.id} value={a.id}>{a.name}</option>
+                  <option key={a.id} value={a.id}>{localizeSystemName(a.name, locale)}</option>
                 ))}
               </select>
             </div>
@@ -435,7 +435,7 @@ export function PosSettingsPage() {
               >
                 <option value="">-</option>
                 {accounts.map((a) => (
-                  <option key={a.id} value={a.id}>{a.name}</option>
+                  <option key={a.id} value={a.id}>{localizeSystemName(a.name, locale)}</option>
                 ))}
               </select>
             </div>
@@ -462,12 +462,12 @@ export function PosSettingsPage() {
             </label>
           </div>
           <Input
-            label="Chek sarlavhasi / Заголовок чека"
+            label={t.pos.receiptHeader}
             value={form.receiptHeader}
             onChange={(e) => setForm((f) => ({ ...f, receiptHeader: e.target.value }))}
           />
           <Input
-            label="Chek pastki matni / Подвал чека"
+            label={t.pos.receiptFooter}
             value={form.receiptFooter}
             onChange={(e) => setForm((f) => ({ ...f, receiptFooter: e.target.value }))}
           />
@@ -489,7 +489,7 @@ export function PosSettingsPage() {
           <div className="space-y-3 text-xs">
             <div className="flex justify-between">
               <span className="text-slate-400">{shiftReport.shiftNumber || '-'}</span>
-              <span className="font-semibold">{shiftReport.register.name}</span>
+              <span className="font-semibold">{localizeSystemName(shiftReport.register.name, locale)}</span>
             </div>
             <div className="border-t border-b border-slate-200 dark:border-slate-800 py-2 space-y-1.5">
               <div className="flex justify-between"><span>{t.pos.openingCash}</span><span className="tabular-nums">{formatCurrency(shiftReport.openingCash, currency, numLocale)}</span></div>

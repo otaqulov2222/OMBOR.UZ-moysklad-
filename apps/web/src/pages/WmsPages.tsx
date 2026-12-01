@@ -1,16 +1,17 @@
 import { useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, Plus, CheckCircle2 } from 'lucide-react';
-import { formatCurrency } from '@ombor/shared';
+import { ArrowLeft, Plus, CheckCircle2, ClipboardCheck, Eye, Search } from 'lucide-react';
+import { formatCurrency, localizeStatus, localizeSystemName, PERMISSIONS } from '@ombor/shared';
 import { apiRequest } from '../lib/api';
+import { apiErrorMessage, resolveMessage, type ReactiveMessage } from '../lib/localizedMessage';
 import { useAuth } from '../context/AuthContext';
 import { Badge, Button, Card, EmptyState, Input, Modal, PageHeader } from '../components/ui';
 
 export function WarehouseDetailPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const { t } = useAuth();
+  const { t, locale } = useAuth();
   const qc = useQueryClient();
   const [tab, setTab] = useState<'overview' | 'zones' | 'locations' | 'stock' | 'movements' | 'counts'>('overview');
   const [zoneName, setZoneName] = useState('');
@@ -28,8 +29,8 @@ export function WarehouseDetailPage() {
         address?: string;
         zones: Array<{ id: string; name: string; code: string; type: string }>;
         locations: Array<{ id: string; code: string; zone: string; isActive: boolean }>;
-        stockBalances: Array<{ id: string; onHand: string; reserved: string; product: { name: string; sku: string } }>;
-        stockMovements: Array<{ id: string; movementType: string; quantityDelta: string; createdAt: string; product: { name: string } }>;
+        stockBalances: Array<{ id: string; onHand: string; reserved: string; product: { name: string; nameUz?: string | null; nameRu?: string | null; sku: string } }>;
+        stockMovements: Array<{ id: string; movementType: string; quantityDelta: string; createdAt: string; product: { name: string; nameUz?: string | null; nameRu?: string | null } }>;
         inventoryCounts: Array<{ id: string; countNumber: string; status: string; createdAt: string }>;
       }>(`/warehouses/${id}`),
     enabled: Boolean(id),
@@ -52,7 +53,7 @@ export function WarehouseDetailPage() {
   return (
     <div className="space-y-5">
       <PageHeader
-        title={`${wh.name} (${wh.code})`}
+        title={`${localizeSystemName(wh.name, locale)} (${wh.code})`}
         breadcrumbs={[t.common.appName, t.nav.warehouses, wh.code]}
         actions={
           <Button variant="secondary" size="sm" onClick={() => navigate('/warehouses')}>
@@ -70,7 +71,7 @@ export function WarehouseDetailPage() {
       <Card className="p-5 text-xs">
         {tab === 'overview' && (
           <div className="grid grid-cols-2 gap-4">
-            <div><span className="text-slate-400">{t.wms.warehouseType}:</span> <strong>{wh.type}</strong></div>
+            <div><span className="text-slate-400">{t.wms.warehouseType}:</span> <strong>{localizeStatus(wh.type, locale)}</strong></div>
             <div><span className="text-slate-400">{t.wms.address}:</span> <strong>{wh.address || '—'}</strong></div>
           </div>
         )}
@@ -84,8 +85,8 @@ export function WarehouseDetailPage() {
             <div className="divide-y divide-slate-100 dark:divide-slate-800">
               {wh.zones.map((z) => (
                 <div key={z.id} className="py-2 flex justify-between">
-                  <span>{z.name} ({z.code})</span>
-                  <Badge>{z.type}</Badge>
+                  <span>{localizeSystemName(z.name, locale)} ({z.code})</span>
+                  <Badge>{localizeStatus(z.type, locale)}</Badge>
                 </div>
               ))}
             </div>
@@ -101,7 +102,7 @@ export function WarehouseDetailPage() {
               {wh.locations.map((l) => (
                 <div key={l.id} className="py-2 flex justify-between">
                   <span className="font-mono">{l.code}</span>
-                  <Badge color={l.isActive ? 'emerald' : 'slate'}>{l.zone}</Badge>
+                  <Badge color={l.isActive ? 'emerald' : 'slate'}>{localizeStatus(l.zone, locale)}</Badge>
                 </div>
               ))}
             </div>
@@ -111,7 +112,7 @@ export function WarehouseDetailPage() {
           <div className="divide-y divide-slate-100 dark:divide-slate-800">
             {wh.stockBalances.map((b) => (
               <div key={b.id} className="py-2 flex justify-between">
-                <span>{b.product.name} ({b.product.sku})</span>
+                <span>{(locale === 'ru' ? b.product.nameRu || b.product.name : b.product.nameUz || b.product.name)} ({b.product.sku})</span>
                 <span>{b.onHand} ({t.catalog.reserved}: {b.reserved})</span>
               </div>
             ))}
@@ -121,7 +122,7 @@ export function WarehouseDetailPage() {
           <div className="divide-y divide-slate-100 dark:divide-slate-800">
             {wh.stockMovements.map((m) => (
               <div key={m.id} className="py-2 flex justify-between">
-                <span>{m.product.name} — <Badge>{m.movementType}</Badge></span>
+                <span>{(locale === 'ru' ? m.product.nameRu || m.product.name : m.product.nameUz || m.product.name)} — <Badge>{localizeStatus(m.movementType, locale)}</Badge></span>
                 <span className="font-semibold">{m.quantityDelta}</span>
               </div>
             ))}
@@ -132,7 +133,7 @@ export function WarehouseDetailPage() {
             {wh.inventoryCounts.map((c) => (
               <div key={c.id} className="py-2 flex justify-between">
                 <span>{c.countNumber}</span>
-                <Badge>{c.status}</Badge>
+                <Badge>{localizeStatus(c.status, locale)}</Badge>
               </div>
             ))}
           </div>
@@ -143,46 +144,76 @@ export function WarehouseDetailPage() {
 }
 
 export function InventoryCountsPage() {
-  const { t } = useAuth();
+  const { t, tError, locale, hasPermission } = useAuth();
+  const navigate = useNavigate();
   const qc = useQueryClient();
+  const numLocale = locale === 'ru' ? 'ru-RU' : 'uz-UZ';
+
   const [open, setOpen] = useState(false);
   const [warehouseId, setWarehouseId] = useState('');
   const [isBlind, setIsBlind] = useState(false);
+  const [includeAllProducts, setIncludeAllProducts] = useState(true);
+  const [notes, setNotes] = useState('');
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState('');
+  const [warehouseFilter, setWarehouseFilter] = useState('');
+  const [errMsg, setErrMsg] = useState<ReactiveMessage | null>(null);
 
-  const { data: counts = [] } = useQuery({
-    queryKey: ['inventory-counts'],
-    queryFn: () =>
-      apiRequest<
+  const canCreate = hasPermission(PERMISSIONS.WAREHOUSE_COUNT);
+
+  const { data: counts = [], isLoading } = useQuery({
+    queryKey: ['inventory-counts', warehouseFilter, statusFilter, search],
+    queryFn: () => {
+      const p = new URLSearchParams();
+      if (warehouseFilter) p.set('warehouseId', warehouseFilter);
+      if (statusFilter) p.set('status', statusFilter);
+      if (search.trim()) p.set('search', search.trim());
+      return apiRequest<
         Array<{
           id: string;
           countNumber: string;
           status: string;
           isBlind: boolean;
-          warehouse: { name: string };
-          items: Array<{ id: string; productId: string; systemQty: string; countedQty: string | null }>;
+          notes?: string | null;
+          createdAt: string;
+          warehouse: { id: string; name: string };
+          summary: {
+            totalItems: number;
+            countedItems: number;
+            varianceItems: number | null;
+          };
         }>
-      >('/inventory-counts'),
+      >(`/inventory-counts?${p.toString()}`);
+    },
   });
 
   const { data: warehouses = [] } = useQuery({
     queryKey: ['warehouses'],
-    queryFn: () => apiRequest<Array<{ id: string; name: string }>>('/warehouses'),
+    queryFn: () => apiRequest<Array<{ id: string; name: string; isDefault?: boolean }>>('/warehouses'),
   });
+
+  const defaultWhId = warehouseId || warehouses.find((w) => w.isDefault)?.id || warehouses[0]?.id || '';
 
   const create = useMutation({
     mutationFn: () =>
-      apiRequest('/inventory-counts', {
+      apiRequest<{ id: string }>('/inventory-counts', {
         method: 'POST',
-        body: JSON.stringify({ warehouseId: warehouseId || warehouses[0]?.id, isBlind }),
+        body: JSON.stringify({
+          warehouseId: defaultWhId,
+          isBlind,
+          includeAllProducts,
+          notes: notes.trim() || undefined,
+        }),
       }),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ['inventory-counts'] }); setOpen(false); },
-  });
-
-  const approve = useMutation({
-    mutationFn: (id: string) => apiRequest(`/inventory-counts/${id}/approve`, { method: 'POST' }),
-    onSuccess: () => {
+    onSuccess: (created) => {
       qc.invalidateQueries({ queryKey: ['inventory-counts'] });
-      qc.invalidateQueries({ queryKey: ['stock-balances'] });
+      setOpen(false);
+      setNotes('');
+      setErrMsg(null);
+      navigate(`/inventory-counts/${created.id}`);
+    },
+    onError: (err: unknown) => {
+      setErrMsg(apiErrorMessage(err));
     },
   });
 
@@ -191,55 +222,184 @@ export function InventoryCountsPage() {
       <PageHeader
         title={t.wms.countsTitle}
         breadcrumbs={[t.common.appName, t.nav.inventoryCounts]}
-        actions={<Button onClick={() => setOpen(true)}><Plus className="w-4 h-4" /> {t.wms.newCount}</Button>}
+        actions={
+          canCreate ? (
+            <Button onClick={() => { setErrMsg(null); setOpen(true); }}>
+              <Plus className="w-4 h-4" /> {t.wms.newCount}
+            </Button>
+          ) : undefined
+        }
       />
-      <Card className="p-4">
-        {counts.length === 0 ? (
-          <EmptyState title={t.common.noData} description={t.wms.countsTitle} />
-        ) : (
-          <table className="w-full text-left text-xs">
-            <thead>
-              <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
-                <th className="py-2 px-3">#</th>
-                <th className="py-2 px-3">{t.nav.warehouses}</th>
-                <th className="py-2 px-3">{t.common.status}</th>
-                <th className="py-2 px-3 text-right">{t.common.actions}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {counts.map((c) => (
-                <tr key={c.id} className="border-b border-slate-100 dark:border-slate-800">
-                  <td className="py-2 px-3 font-medium">{c.countNumber}</td>
-                  <td className="py-2 px-3">{c.warehouse.name}</td>
-                  <td className="py-2 px-3"><Badge color={c.status === 'APPROVED' ? 'emerald' : 'indigo'}>{c.status}</Badge></td>
-                  <td className="py-2 px-3 text-right">
-                    {c.status !== 'APPROVED' && (
-                      <Button size="sm" variant="secondary" onClick={() => approve.mutate(c.id)}>
-                        <CheckCircle2 className="w-3.5 h-3.5" /> {t.common.approve}
-                      </Button>
-                    )}
-                  </td>
-                </tr>
+
+      <div className="flex flex-wrap items-center gap-2 justify-between">
+        <div className="relative flex-1 min-w-[200px] max-w-sm">
+          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
+          <input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder={t.common.search}
+            className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 focus:outline-none focus:border-indigo-500"
+          />
+        </div>
+        <div className="flex items-center gap-2 flex-wrap">
+          <select
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+            className="text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5"
+          >
+            <option value="">{t.common.all}</option>
+            {(['IN_PROGRESS', 'PENDING_APPROVAL', 'APPROVED', 'CANCELLED'] as const).map((st) => (
+              <option key={st} value={st}>{localizeStatus(st, locale)}</option>
+            ))}
+          </select>
+          {warehouses.length > 1 && (
+            <select
+              value={warehouseFilter}
+              onChange={(e) => setWarehouseFilter(e.target.value)}
+              className="text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5"
+            >
+              <option value="">{t.nav.warehouses}: {t.common.all}</option>
+              {warehouses.map((w) => (
+                <option key={w.id} value={w.id}>{localizeSystemName(w.name, locale)}</option>
               ))}
-            </tbody>
-          </table>
+            </select>
+          )}
+        </div>
+      </div>
+
+      <Card className="p-4">
+        {isLoading ? (
+          <div className="py-8 text-center text-xs text-slate-400">{t.common.loading}</div>
+        ) : counts.length === 0 ? (
+          <EmptyState
+            title={t.common.noData}
+            description={t.wms.countsTitle}
+            action={
+              canCreate ? (
+                <Button onClick={() => setOpen(true)}>
+                  <Plus className="w-4 h-4" /> {t.wms.newCount}
+                </Button>
+              ) : undefined
+            }
+          />
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
+                  <th className="py-2 px-3">#</th>
+                  <th className="py-2 px-3">{t.nav.warehouses}</th>
+                  <th className="py-2 px-3">{t.wms.countProgress}</th>
+                  <th className="py-2 px-3">{t.wms.variance}</th>
+                  <th className="py-2 px-3">{t.common.status}</th>
+                  <th className="py-2 px-3">{t.common.date}</th>
+                  <th className="py-2 px-3 text-right">{t.common.actions}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {counts.map((c) => {
+                  const total = c.summary?.totalItems ?? 0;
+                  const counted = c.summary?.countedItems ?? 0;
+                  const pct = total > 0 ? Math.round((counted / total) * 100) : 0;
+                  const closed = c.status === 'APPROVED' || c.status === 'CANCELLED';
+                  return (
+                    <tr
+                      key={c.id}
+                      onClick={() => navigate(`/inventory-counts/${c.id}`)}
+                      className="cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors"
+                    >
+                      <td className="py-2.5 px-3 font-medium">
+                        <div>{c.countNumber}</div>
+                        {c.isBlind && (
+                          <span className="text-[10px] text-amber-600">{t.wms.countModeBlind}</span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3">{localizeSystemName(c.warehouse.name, locale)}</td>
+                      <td className="py-2.5 px-3">
+                        <div className="flex items-center gap-2">
+                          <span className="tabular-nums">{counted}/{total}</span>
+                          <div className="w-16 h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                            <div className="h-full bg-indigo-600" style={{ width: `${pct}%` }} />
+                          </div>
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-3">
+                        {c.summary?.varianceItems === null ? (
+                          <span className="text-slate-400">***</span>
+                        ) : c.summary?.varianceItems > 0 ? (
+                          <Badge color="amber">{c.summary.varianceItems}</Badge>
+                        ) : (
+                          <Badge color="slate">0</Badge>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3">
+                        <Badge color={c.status === 'APPROVED' ? 'emerald' : c.status === 'CANCELLED' ? 'rose' : 'indigo'}>
+                          {localizeStatus(c.status, locale)}
+                        </Badge>
+                      </td>
+                      <td className="py-2.5 px-3 text-slate-400">
+                        {new Date(c.createdAt).toLocaleDateString(numLocale)}
+                      </td>
+                      <td className="py-2.5 px-3 text-right" onClick={(e) => e.stopPropagation()}>
+                        <Button
+                          size="sm"
+                          variant={closed ? 'secondary' : 'primary'}
+                          onClick={() => navigate(`/inventory-counts/${c.id}`)}
+                        >
+                          {closed ? (
+                            <>
+                              <Eye className="w-3.5 h-3.5" /> {t.wms.countView}
+                            </>
+                          ) : (
+                            <>
+                              <ClipboardCheck className="w-3.5 h-3.5" /> {t.wms.countContinue}
+                            </>
+                          )}
+                        </Button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         )}
       </Card>
+
       <Modal open={open} onClose={() => setOpen(false)} title={t.wms.newCount}>
         <form onSubmit={(e) => { e.preventDefault(); create.mutate(); }} className="space-y-3">
           <div className="space-y-1">
             <label className="text-xs font-medium">{t.nav.warehouses}</label>
-            <select value={warehouseId || warehouses[0]?.id || ''} onChange={(e) => setWarehouseId(e.target.value)} className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm">
-              {warehouses.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
-            </select>
+            {warehouses.length <= 1 ? (
+              <div className="flex items-center justify-between rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/40 px-3 py-2 text-xs">
+                <span className="font-medium">{localizeSystemName(warehouses[0]?.name, locale)}</span>
+                <Badge color="indigo">{t.uxExtra.autoSelected}</Badge>
+              </div>
+            ) : (
+              <select
+                value={defaultWhId}
+                onChange={(e) => setWarehouseId(e.target.value)}
+                className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm"
+              >
+                {warehouses.map((w) => (
+                  <option key={w.id} value={w.id}>{localizeSystemName(w.name, locale)}</option>
+                ))}
+              </select>
+            )}
           </div>
+          <label className="flex items-center gap-2 text-xs">
+            <input type="checkbox" checked={includeAllProducts} onChange={(e) => setIncludeAllProducts(e.target.checked)} />
+            {t.wms.countIncludeAll}
+          </label>
           <label className="flex items-center gap-2 text-xs">
             <input type="checkbox" checked={isBlind} onChange={(e) => setIsBlind(e.target.checked)} />
             {t.wms.blindCount}
           </label>
-          <div className="flex justify-end gap-2">
+          <Input label={t.common.notes} value={notes} onChange={(e) => setNotes(e.target.value)} />
+          {errMsg && <p className="text-xs text-rose-500">{resolveMessage(errMsg, t, tError)}</p>}
+          <div className="flex justify-end gap-2 pt-2">
             <Button type="button" variant="secondary" onClick={() => setOpen(false)}>{t.common.cancel}</Button>
-            <Button type="submit">{t.common.create}</Button>
+            <Button type="submit" disabled={create.isPending || !defaultWhId}>{t.common.create}</Button>
           </div>
         </form>
       </Modal>
@@ -248,7 +408,8 @@ export function InventoryCountsPage() {
 }
 
 export function BatchesPage() {
-  const { t } = useAuth();
+  const { t, locale } = useAuth();
+  const numLocale = locale === 'ru' ? 'ru-RU' : 'uz-UZ';
   const { data: batches = [] } = useQuery({
     queryKey: ['stock-batches'],
     queryFn: () => apiRequest<Array<{ id: string; batchNumber: string; qtyRemaining: string; expiryDate?: string; product: { name: string; sku: string }; warehouse: { name: string } }>>('/stock/batches'),
@@ -275,8 +436,8 @@ export function BatchesPage() {
                 <tr key={b.id} className="border-b border-slate-100 dark:border-slate-800">
                   <td className="py-2 px-3 font-mono">{b.batchNumber}</td>
                   <td className="py-2 px-3">{b.product.name}</td>
-                  <td className="py-2 px-3">{b.warehouse.name}</td>
-                  <td className="py-2 px-3">{b.expiryDate ? new Date(b.expiryDate).toLocaleDateString() : '—'}</td>
+                  <td className="py-2 px-3">{localizeSystemName(b.warehouse.name, locale)}</td>
+                  <td className="py-2 px-3">{b.expiryDate ? new Date(b.expiryDate).toLocaleDateString(numLocale) : '—'}</td>
                   <td className="py-2 px-3 text-right">{b.qtyRemaining}</td>
                 </tr>
               ))}
