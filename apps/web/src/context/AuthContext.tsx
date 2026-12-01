@@ -130,13 +130,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       permissions: string[];
     }>('/auth/register', {
       method: 'POST',
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ ...payload, locale }),
     });
     setTokens(res.accessToken, res.refreshToken);
     setProfile({
       user: res.user,
       organization: res.organization,
-      role: { id: 'owner', name: 'Organization Owner' },
+      role: { id: 'owner', name: locale === 'ru' ? 'Владелец' : 'Tashkilot egasi' },
       permissions: res.permissions,
     });
   };

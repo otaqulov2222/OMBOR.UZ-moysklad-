@@ -57,11 +57,23 @@ export async function analyticsRoutes(app: FastifyInstance) {
         where: { organizationId: orgId, status: { in: ['SHIPPED', 'COMPLETED'] } },
       }),
       prisma.financialTransaction.aggregate({
-        where: { organizationId: orgId, type: 'INCOME', status: 'POSTED', ...dateFilter },
+        where: {
+          organizationId: orgId,
+          type: 'INCOME',
+          status: 'POSTED',
+          OR: [{ referenceType: null }, { referenceType: { not: 'REVERSAL' } }],
+          ...dateFilter,
+        },
         _sum: { baseAmount: true },
       }),
       prisma.financialTransaction.aggregate({
-        where: { organizationId: orgId, type: 'EXPENSE', status: 'POSTED', ...dateFilter },
+        where: {
+          organizationId: orgId,
+          type: 'EXPENSE',
+          status: 'POSTED',
+          OR: [{ referenceType: null }, { referenceType: { not: 'REVERSAL' } }],
+          ...dateFilter,
+        },
         _sum: { baseAmount: true },
       }),
       prisma.stockBalance.findMany({

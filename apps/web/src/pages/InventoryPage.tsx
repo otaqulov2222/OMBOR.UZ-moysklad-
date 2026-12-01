@@ -1,7 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeftRight, PlusCircle, MinusCircle } from 'lucide-react';
-import { apiRequest } from '../lib/api';
+import { ArrowLeftRight, MinusCircle, PlusCircle, Search } from 'lucide-react';
+import { localizeStatus, localizeSystemName, PERMISSIONS } from '@ombor/shared';
+import { ApiClientError, apiRequest } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
 import { Badge, Button, Card, EmptyState, Input, Modal, PageHeader } from '../components/ui';
 
@@ -22,23 +24,38 @@ interface StockMovementRow {
   referenceType: string;
   createdAt: string;
   warehouse: { name: string };
-  product: { name: string; sku: string };
+  product: { name: string; nameUz?: string; nameRu?: string; sku: string };
+}
+
+interface ProductOption {
+  id: string;
+  name: string;
+  nameUz?: string | null;
+  nameRu?: string | null;
+  sku: string;
+  purchasePrice: string;
 }
 
 export function InventoryPage() {
-  const { t, locale } = useAuth();
+  const { t, tError, locale, hasPermission } = useAuth();
   const qc = useQueryClient();
-  const [tab, setTab] = useState<'balances' | 'movements'>('balances');
-  const [receiptOpen, setReceiptOpen] = useState(false);
-  const [issueOpen, setIssueOpen] = useState(false);
-  const [transferOpen, setTransferOpen] = useState(false);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const numLocale = locale === 'ru' ? 'ru-RU' : 'uz-UZ';
 
+  const [tab, setTab] = useState<'balances' | 'movements'>('balances');
+  const [searchFilter, setSearchFilter] = useState('');
+  const [warehouseFilter, setWarehouseFilter] = useState('');
+
+  const [activeModal, setActiveModal] = useState<'receipt' | 'issue' | 'transfer' | null>(null);
+  const [productQuery, setProductQuery] = useState('');
   const [warehouseId, setWarehouseId] = useState('');
   const [targetWarehouseId, setTargetWarehouseId] = useState('');
   const [productId, setProductId] = useState('');
   const [quantity, setQuantity] = useState('1');
   const [unitCost, setUnitCost] = useState('0');
   const [reason, setReason] = useState('');
+  const [formError, setFormError] = useState<string | null>(null);
+  const [bannerMsg, setBannerMsg] = useState<string | null>(null);
 
   const { data: balances = [] } = useQuery({
     queryKey: ['stock-balances'],
@@ -52,63 +69,150 @@ export function InventoryPage() {
 
   const { data: warehouses = [] } = useQuery({
     queryKey: ['warehouses'],
-    queryFn: () => apiRequest<Array<{ id: string; name: string }>>('/warehouses'),
+    queryFn: () => apiRequest<Array<{ id: string; name: string; isDefault?: boolean }>>('/warehouses'),
   });
 
   const { data: products = [] } = useQuery({
     queryKey: ['products-all'],
-    queryFn: () => apiRequest<Array<{ id: string; name: string; sku: string }>>('/products?limit=100'),
+    queryFn: () => apiRequest<ProductOption[]>('/products?limit=250'),
   });
 
-  const receiptMutation = useMutation({
-    mutationFn: () =>
-      apiRequest('/stock/receipts', {
+  // Handle deep links like /inventory?action=receipt&productId=...&warehouseId=...
+  useEffect(() => {
+    const action = searchParams.get('action');
+    const pId = searchParams.get('productId');
+    const wId = searchParams.get('warehouseId');
+    if (action === 'receipt' || action === 'issue' || action === 'transfer') {
+      if (pId) setProductId(pId);
+      if (wId) setWarehouseId(wId);
+      setFormError(null);
+      setActiveModal(action);
+      setSearchParams({}, { replace: true });
+    }
+  }, [searchParams, setSearchParams]);
+
+  const effectiveWarehouseId = warehouseId || warehouses.find((w) => w.isDefault)?.id || warehouses[0]?.id || '';
+  const filteredModalProducts = useMemo(() => {
+    const term = productQuery.trim().toLowerCase();
+    if (!term) return products;
+    return products.filter(
+      (p) =>
+        p.name.toLowerCase().includes(term) ||
+        (p.nameUz ?? '').toLowerCase().includes(term) ||
+        (p.nameRu ?? '').toLowerCase().includes(term) ||
+        p.sku.toLowerCase().includes(term)
+    );
+  }, [products, productQuery]);
+
+  const selectedProduct = products.find((p) => p.id === productId) ?? filteredModalProducts[0];
+  const effectiveProductId = selectedProduct?.id ?? '';
+
+  useEffect(() => {
+    if (activeModal === 'receipt' && selectedProduct) {
+      setUnitCost(selectedProduct.purchasePrice || '0');
+    }
+  }, [activeModal, selectedProduct]);
+
+  const currentStockRow = balances.find(
+    (b) => b.product.id === effectiveProductId && b.warehouse.id === effectiveWarehouseId
+  );
+  const currentOnHand = Number(currentStockRow?.onHand ?? 0);
+
+  const getProductLabel = (p: { name: string; nameUz?: string | null; nameRu?: string | null }) =>
+    locale === 'ru' ? p.nameRu || p.name : p.nameUz || p.name;
+
+  const invalidateStock = () => {
+    qc.invalidateQueries({ queryKey: ['stock-balances'] });
+    qc.invalidateQueries({ queryKey: ['stock-movements'] });
+    qc.invalidateQueries({ queryKey: ['dashboard'] });
+    qc.invalidateQueries({ queryKey: ['pos-products'] });
+    qc.invalidateQueries({ queryKey: ['products'] });
+  };
+
+  const stockMutation = useMutation({
+    mutationFn: async () => {
+      if (!effectiveWarehouseId || !effectiveProductId) {
+        throw new Error(t.common.noData);
+      }
+      if (activeModal === 'receipt') {
+        return apiRequest('/stock/receipts', {
+          method: 'POST',
+          body: JSON.stringify({
+            warehouseId: effectiveWarehouseId,
+            items: [{ productId: effectiveProductId, quantity: Number(quantity), unitCost: Number(unitCost) }],
+          }),
+        });
+      }
+      if (activeModal === 'issue') {
+        return apiRequest('/stock/issues', {
+          method: 'POST',
+          body: JSON.stringify({
+            warehouseId: effectiveWarehouseId,
+            reason: reason.trim() || undefined,
+            items: [{ productId: effectiveProductId, quantity: Number(quantity), unitCost: Number(unitCost) }],
+          }),
+        });
+      }
+      const target =
+        targetWarehouseId || warehouses.find((w) => w.id !== effectiveWarehouseId)?.id || '';
+      return apiRequest('/stock/transfers', {
         method: 'POST',
         body: JSON.stringify({
-          warehouseId: warehouseId || warehouses[0]?.id,
-          items: [{ productId: productId || products[0]?.id, quantity: Number(quantity), unitCost: Number(unitCost) }],
+          warehouseId: effectiveWarehouseId,
+          targetWarehouseId: target,
+          items: [{ productId: effectiveProductId, quantity: Number(quantity), unitCost: 0 }],
         }),
-      }),
+      });
+    },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['stock-balances'] });
-      qc.invalidateQueries({ queryKey: ['stock-movements'] });
-      setReceiptOpen(false);
+      invalidateStock();
+      if (activeModal === 'receipt') setBannerMsg(t.uxExtra.stockReceiptDone);
+      else setBannerMsg(t.common.successSaved);
+      setActiveModal(null);
+      setReason('');
+      setQuantity('1');
+      setFormError(null);
+    },
+    onError: (err: unknown) => {
+      setFormError(
+        err instanceof ApiClientError
+          ? tError(err.code, err.message)
+          : err instanceof Error
+          ? err.message
+          : t.common.errorOccurred
+      );
     },
   });
 
-  const issueMutation = useMutation({
-    mutationFn: () =>
-      apiRequest('/stock/issues', {
-        method: 'POST',
-        body: JSON.stringify({
-          warehouseId: warehouseId || warehouses[0]?.id,
-          reason,
-          items: [{ productId: productId || products[0]?.id, quantity: Number(quantity), unitCost: Number(unitCost) }],
-        }),
-      }),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['stock-balances'] });
-      qc.invalidateQueries({ queryKey: ['stock-movements'] });
-      setIssueOpen(false);
-    },
+  const filteredBalances = balances.filter((b) => {
+    if (warehouseFilter && b.warehouse.id !== warehouseFilter) return false;
+    if (!searchFilter.trim()) return true;
+    const term = searchFilter.toLowerCase();
+    return (
+      getProductLabel(b.product).toLowerCase().includes(term) ||
+      b.product.sku.toLowerCase().includes(term)
+    );
   });
 
-  const transferMutation = useMutation({
-    mutationFn: () =>
-      apiRequest('/stock/transfers', {
-        method: 'POST',
-        body: JSON.stringify({
-          warehouseId: warehouseId || warehouses[0]?.id,
-          targetWarehouseId,
-          items: [{ productId: productId || products[0]?.id, quantity: Number(quantity), unitCost: 0 }],
-        }),
-      }),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['stock-balances'] });
-      qc.invalidateQueries({ queryKey: ['stock-movements'] });
-      setTransferOpen(false);
-    },
+  const filteredMovements = movements.filter((m) => {
+    if (!searchFilter.trim()) return true;
+    const term = searchFilter.toLowerCase();
+    return (
+      getProductLabel(m.product).toLowerCase().includes(term) ||
+      m.product.sku.toLowerCase().includes(term)
+    );
   });
+
+  const canReceipt = hasPermission(PERMISSIONS.WAREHOUSE_RECEIPT);
+  const canIssue = hasPermission(PERMISSIONS.WAREHOUSE_ISSUE);
+  const canTransfer = hasPermission(PERMISSIONS.WAREHOUSE_TRANSFER) && warehouses.length > 1;
+
+  const modalTitle =
+    activeModal === 'receipt'
+      ? t.wms.goodsReceipt
+      : activeModal === 'issue'
+      ? t.wms.goodsIssue
+      : t.wms.stockTransfer;
 
   return (
     <div className="space-y-5">
@@ -117,38 +221,112 @@ export function InventoryPage() {
         breadcrumbs={[t.common.appName, t.nav.inventory]}
         actions={
           <>
-            <Button variant="secondary" size="sm" onClick={() => setIssueOpen(true)}>
-              <MinusCircle className="w-4 h-4" />
-              {t.wms.goodsIssue}
-            </Button>
-            <Button variant="secondary" size="sm" onClick={() => setTransferOpen(true)}>
-              <ArrowLeftRight className="w-4 h-4" />
-              {t.wms.stockTransfer}
-            </Button>
-            <Button size="sm" onClick={() => setReceiptOpen(true)}>
-              <PlusCircle className="w-4 h-4" />
-              {t.wms.goodsReceipt}
-            </Button>
+            {canIssue && (
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  setFormError(null);
+                  setActiveModal('issue');
+                }}
+              >
+                <MinusCircle className="w-4 h-4" />
+                {t.wms.goodsIssue}
+              </Button>
+            )}
+            {canTransfer && (
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  setFormError(null);
+                  setActiveModal('transfer');
+                }}
+              >
+                <ArrowLeftRight className="w-4 h-4" />
+                {t.wms.stockTransfer}
+              </Button>
+            )}
+            {canReceipt && (
+              <Button
+                size="sm"
+                onClick={() => {
+                  setFormError(null);
+                  setActiveModal('receipt');
+                }}
+              >
+                <PlusCircle className="w-4 h-4" />
+                {t.wms.goodsReceipt}
+              </Button>
+            )}
           </>
         }
       />
 
-      <div className="flex gap-2">
-        <Button variant={tab === 'balances' ? 'primary' : 'secondary'} size="sm" onClick={() => setTab('balances')}>
-          {t.wms.balancesTab} ({balances.length})
-        </Button>
-        <Button variant={tab === 'movements' ? 'primary' : 'secondary'} size="sm" onClick={() => setTab('movements')}>
-          {t.wms.ledgerTab} ({movements.length})
-        </Button>
+      {bannerMsg && (
+        <div className="p-3 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900 text-xs text-emerald-700 dark:text-emerald-300 flex justify-between items-center">
+          <span>{bannerMsg}</span>
+          <button type="button" onClick={() => setBannerMsg(null)} className="underline">
+            {t.common.close}
+          </button>
+        </div>
+      )}
+
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex gap-2">
+          <Button variant={tab === 'balances' ? 'primary' : 'secondary'} size="sm" onClick={() => setTab('balances')}>
+            {t.wms.balancesTab} ({filteredBalances.length})
+          </Button>
+          <Button variant={tab === 'movements' ? 'primary' : 'secondary'} size="sm" onClick={() => setTab('movements')}>
+            {t.wms.ledgerTab} ({filteredMovements.length})
+          </Button>
+        </div>
+
+        <div className="flex items-center gap-2 flex-wrap">
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
+            <input
+              value={searchFilter}
+              onChange={(e) => setSearchFilter(e.target.value)}
+              placeholder={t.common.search}
+              className="pl-8 pr-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 focus:outline-none focus:border-indigo-500"
+            />
+          </div>
+          {warehouses.length > 1 && tab === 'balances' && (
+            <select
+              value={warehouseFilter}
+              onChange={(e) => setWarehouseFilter(e.target.value)}
+              className="text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5"
+            >
+              <option value="">{t.common.all}</option>
+              {warehouses.map((w) => (
+                <option key={w.id} value={w.id}>
+                  {localizeSystemName(w.name, locale)}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
       </div>
 
       <Card className="p-4">
         {tab === 'balances' ? (
-          balances.length === 0 ? (
+          filteredBalances.length === 0 ? (
             <EmptyState
               title={t.common.noData}
               description={t.wms.inventoryTitle}
-              action={<Button onClick={() => setReceiptOpen(true)}>{t.wms.goodsReceipt}</Button>}
+              action={
+                canReceipt ? (
+                  <Button
+                    onClick={() => {
+                      setFormError(null);
+                      setActiveModal('receipt');
+                    }}
+                  >
+                    {t.wms.goodsReceipt}
+                  </Button>
+                ) : undefined
+              }
             />
           ) : (
             <div className="overflow-x-auto">
@@ -160,25 +338,44 @@ export function InventoryPage() {
                     <th className="py-2 px-3 text-right">{t.catalog.onHand}</th>
                     <th className="py-2 px-3 text-right">{t.catalog.reserved}</th>
                     <th className="py-2 px-3 text-right">{t.catalog.available}</th>
+                    {canReceipt && <th className="py-2 px-3 text-right">{t.common.actions}</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {balances.map((b) => (
+                  {filteredBalances.map((b) => (
                     <tr key={b.id}>
                       <td className="py-2 px-3 font-medium">
-                        {locale === 'ru' ? b.product.nameRu || b.product.name : b.product.nameUz || b.product.name}{' '}
+                        {getProductLabel(b.product)}{' '}
                         <span className="text-slate-400">({b.product.sku})</span>
                       </td>
-                      <td className="py-2 px-3">{b.warehouse.name}</td>
+                      <td className="py-2 px-3">{localizeSystemName(b.warehouse.name, locale)}</td>
                       <td className="py-2 px-3 text-right tabular-nums">{b.onHand}</td>
                       <td className="py-2 px-3 text-right tabular-nums text-amber-600">{b.reserved}</td>
                       <td className="py-2 px-3 text-right tabular-nums font-semibold">{b.available}</td>
+                      {canReceipt && (
+                        <td className="py-2 px-3 text-right">
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => {
+                              setProductId(b.product.id);
+                              setWarehouseId(b.warehouse.id);
+                              setFormError(null);
+                              setActiveModal('receipt');
+                            }}
+                          >
+                            +{t.wms.goodsReceipt}
+                          </Button>
+                        </td>
+                      )}
                     </tr>
                   ))}
                 </tbody>
               </table>
             </div>
           )
+        ) : filteredMovements.length === 0 ? (
+          <EmptyState title={t.common.noData} description={t.wms.ledgerTab} />
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
@@ -193,16 +390,20 @@ export function InventoryPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {movements.map((m) => (
+                {filteredMovements.map((m) => (
                   <tr key={m.id}>
-                    <td className="py-2 px-3 text-slate-500">{new Date(m.createdAt).toLocaleString()}</td>
-                    <td className="py-2 px-3">
-                      <Badge color={Number(m.quantityDelta) >= 0 ? 'emerald' : 'rose'}>{m.movementType}</Badge>
+                    <td className="py-2 px-3 text-slate-500">
+                      {new Date(m.createdAt).toLocaleString(numLocale)}
                     </td>
-                    <td className="py-2 px-3 font-medium">{m.product.name}</td>
-                    <td className="py-2 px-3">{m.warehouse.name}</td>
+                    <td className="py-2 px-3">
+                      <Badge color={Number(m.quantityDelta) >= 0 ? 'emerald' : 'rose'}>
+                        {localizeStatus(m.movementType, locale)}
+                      </Badge>
+                    </td>
+                    <td className="py-2 px-3 font-medium">{getProductLabel(m.product)}</td>
+                    <td className="py-2 px-3">{localizeSystemName(m.warehouse.name, locale)}</td>
                     <td className="py-2 px-3 text-right tabular-nums font-semibold">{m.quantityDelta}</td>
-                    <td className="py-2 px-3 text-slate-400">{m.referenceType}</td>
+                    <td className="py-2 px-3 text-slate-400">{localizeStatus(m.referenceType, locale)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -211,85 +412,158 @@ export function InventoryPage() {
         )}
       </Card>
 
-      <Modal open={receiptOpen} onClose={() => setReceiptOpen(false)} title={t.wms.goodsReceipt}>
-        <form onSubmit={(e) => { e.preventDefault(); receiptMutation.mutate(); }} className="space-y-3">
-          <div className="space-y-1">
-            <label className="text-xs font-medium">{t.nav.warehouses}</label>
-            <select value={warehouseId || warehouses[0]?.id || ''} onChange={(e) => setWarehouseId(e.target.value)} className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm">
-              {warehouses.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
+      {/* Unified 4-Step Stock Operation Modal */}
+      <Modal open={Boolean(activeModal)} onClose={() => setActiveModal(null)} title={modalTitle}>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            setFormError(null);
+            stockMutation.mutate();
+          }}
+          className="space-y-3.5"
+        >
+          {/* Step 1: Product */}
+          <div className="space-y-1.5">
+            <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+              {t.uxExtra.stepSelectProduct}
+            </label>
+            <Input
+              value={productQuery}
+              onChange={(e) => setProductQuery(e.target.value)}
+              placeholder={t.pos.productSearch}
+            />
+            <select
+              value={effectiveProductId}
+              onChange={(e) => setProductId(e.target.value)}
+              className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm"
+              required
+            >
+              {filteredModalProducts.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {getProductLabel(p)} ({p.sku})
+                </option>
+              ))}
             </select>
           </div>
-          <div className="space-y-1">
-            <label className="text-xs font-medium">{t.catalog.productName}</label>
-            <select value={productId || products[0]?.id || ''} onChange={(e) => setProductId(e.target.value)} className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm">
-              {products.map((p) => <option key={p.id} value={p.id}>{p.name} ({p.sku})</option>)}
-            </select>
-          </div>
-          <div className="grid grid-cols-2 gap-3">
-            <Input label={t.common.quantity} type="number" step="0.01" value={quantity} onChange={(e) => setQuantity(e.target.value)} required />
-            <Input label={t.wms.unitCost} type="number" step="0.01" value={unitCost} onChange={(e) => setUnitCost(e.target.value)} required />
-          </div>
-          <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="secondary" onClick={() => setReceiptOpen(false)}>{t.common.cancel}</Button>
-            <Button type="submit" disabled={receiptMutation.isPending}>{t.wms.confirmPost}</Button>
-          </div>
-        </form>
-      </Modal>
 
-      <Modal open={issueOpen} onClose={() => setIssueOpen(false)} title={t.wms.goodsIssue}>
-        <form onSubmit={(e) => { e.preventDefault(); issueMutation.mutate(); }} className="space-y-3">
-          <div className="space-y-1">
-            <label className="text-xs font-medium">{t.nav.warehouses}</label>
-            <select value={warehouseId || warehouses[0]?.id || ''} onChange={(e) => setWarehouseId(e.target.value)} className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm">
-              {warehouses.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
-            </select>
+          {/* Step 2: Quantity (+ quick pills & unit cost on receipt) */}
+          <div className="space-y-1.5">
+            <div className="grid grid-cols-2 gap-3 items-end">
+              <Input
+                label={t.uxExtra.stepEnterQty}
+                type="number"
+                min="0.01"
+                step="0.01"
+                value={quantity}
+                onChange={(e) => setQuantity(e.target.value)}
+                required
+              />
+              {activeModal === 'receipt' ? (
+                <Input
+                  label={t.wms.unitCost}
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={unitCost}
+                  onChange={(e) => setUnitCost(e.target.value)}
+                  required
+                />
+              ) : (
+                <div className="rounded-lg bg-slate-50 dark:bg-slate-800/60 px-3 py-2 text-xs">
+                  <span className="text-slate-400">{t.uxExtra.currentStock}: </span>
+                  <strong className="tabular-nums">{currentOnHand}</strong>
+                </div>
+              )}
+            </div>
+            <div className="flex gap-1.5">
+              {[1, 5, 10, 50].map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => setQuantity(String(preset))}
+                  className="px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700 text-[11px] hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  +{preset}
+                </button>
+              ))}
+            </div>
           </div>
-          <div className="space-y-1">
-            <label className="text-xs font-medium">{t.catalog.productName}</label>
-            <select value={productId || products[0]?.id || ''} onChange={(e) => setProductId(e.target.value)} className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm">
-              {products.map((p) => <option key={p.id} value={p.id}>{p.name} ({p.sku})</option>)}
-            </select>
-          </div>
-          <Input label={t.common.quantity} type="number" step="0.01" value={quantity} onChange={(e) => setQuantity(e.target.value)} required />
-          <Input label={t.wms.reason} value={reason} onChange={(e) => setReason(e.target.value)} />
-          {issueMutation.error && (
-            <p className="text-xs text-rose-500">{issueMutation.error instanceof Error ? issueMutation.error.message : t.common.errorOccurred}</p>
-          )}
-          <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="secondary" onClick={() => setIssueOpen(false)}>{t.common.cancel}</Button>
-            <Button type="submit" disabled={issueMutation.isPending}>{t.wms.confirmPost}</Button>
-          </div>
-        </form>
-      </Modal>
 
-      <Modal open={transferOpen} onClose={() => setTransferOpen(false)} title={t.wms.stockTransfer}>
-        <form onSubmit={(e) => { e.preventDefault(); transferMutation.mutate(); }} className="space-y-3">
+          {/* Step 3: Warehouse (Auto-selected when 1 warehouse) */}
           <div className="space-y-1">
-            <label className="text-xs font-medium">{t.wms.sourceWarehouse}</label>
-            <select value={warehouseId || warehouses[0]?.id || ''} onChange={(e) => setWarehouseId(e.target.value)} className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm">
-              {warehouses.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
-            </select>
+            <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+              {warehouses.length <= 1 ? t.uxExtra.stepWarehouseAuto : t.uxExtra.stepSelectWarehouse}
+            </label>
+            {warehouses.length <= 1 ? (
+              <div className="flex items-center justify-between rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/40 px-3 py-2 text-xs">
+                <span className="font-medium">{localizeSystemName(warehouses[0]?.name, locale)}</span>
+                <Badge color="indigo">{t.uxExtra.autoSelected}</Badge>
+              </div>
+            ) : (
+              <select
+                value={effectiveWarehouseId}
+                onChange={(e) => setWarehouseId(e.target.value)}
+                className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm"
+              >
+                {warehouses.map((w) => (
+                  <option key={w.id} value={w.id}>
+                    {localizeSystemName(w.name, locale)}
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
-          <div className="space-y-1">
-            <label className="text-xs font-medium">{t.wms.targetWarehouse}</label>
-            <select value={targetWarehouseId} onChange={(e) => setTargetWarehouseId(e.target.value)} required className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm">
-              <option value="">—</option>
-              {warehouses.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
-            </select>
-          </div>
-          <div className="space-y-1">
-            <label className="text-xs font-medium">{t.catalog.productName}</label>
-            <select value={productId || products[0]?.id || ''} onChange={(e) => setProductId(e.target.value)} className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm">
-              {products.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-            </select>
-          </div>
-          <Input label={t.common.quantity} type="number" step="0.01" value={quantity} onChange={(e) => setQuantity(e.target.value)} required />
-          {transferMutation.error && (
-            <p className="text-xs text-rose-500">{transferMutation.error instanceof Error ? transferMutation.error.message : t.common.errorOccurred}</p>
+
+          {activeModal === 'transfer' && (
+            <div className="space-y-1">
+              <label className="text-xs font-medium text-slate-600 dark:text-slate-300">{t.wms.targetWarehouse}</label>
+              <select
+                value={targetWarehouseId || warehouses.find((w) => w.id !== effectiveWarehouseId)?.id || ''}
+                onChange={(e) => setTargetWarehouseId(e.target.value)}
+                required
+                className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm"
+              >
+                {warehouses
+                  .filter((w) => w.id !== effectiveWarehouseId)
+                  .map((w) => (
+                    <option key={w.id} value={w.id}>
+                      {localizeSystemName(w.name, locale)}
+                    </option>
+                  ))}
+              </select>
+            </div>
           )}
+
+          {activeModal === 'issue' && (
+            <Input label={t.wms.reason} value={reason} onChange={(e) => setReason(e.target.value)} />
+          )}
+
+          {/* Step 4 preview */}
+          {activeModal === 'receipt' && effectiveProductId && (
+            <div className="rounded-lg bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900 px-3 py-2 text-xs flex justify-between">
+              <span>
+                {t.uxExtra.currentStock}: <strong>{currentOnHand}</strong>
+              </span>
+              <span>
+                {t.uxExtra.resultingStock}:{' '}
+                <strong>{(currentOnHand + (Number(quantity) || 0)).toFixed(2).replace(/\.00$/, '')}</strong>
+              </span>
+            </div>
+          )}
+
+          {formError && (
+            <div className="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs text-rose-600 dark:text-rose-300">
+              {formError}
+            </div>
+          )}
+
           <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="secondary" onClick={() => setTransferOpen(false)}>{t.common.cancel}</Button>
-            <Button type="submit" disabled={transferMutation.isPending}>{t.wms.confirmPost}</Button>
+            <Button type="button" variant="secondary" onClick={() => setActiveModal(null)}>
+              {t.common.cancel}
+            </Button>
+            <Button type="submit" disabled={stockMutation.isPending || !effectiveProductId}>
+              {stockMutation.isPending ? t.common.saving : t.wms.confirmPost}
+            </Button>
           </div>
         </form>
       </Modal>

@@ -236,13 +236,30 @@ describe('Phase 1 Database & Security Integration Tests', () => {
     expect(txDup.statusCode).toBe(201);
     expect(txDup.json().data.id).toBe(txId);
 
-    // Reverse transaction
-    const rev = await app.inject({
+    // Reverse transaction concurrently (only 1 succeeds, second gets 422 ALREADY_REVERSED)
+    const [rev1, rev2] = await Promise.all([
+      app.inject({
+        method: 'POST',
+        url: `/api/v1/finance/transactions/${txId}/reverse`,
+        headers: { authorization: `Bearer ${tenantAToken}` },
+      }),
+      app.inject({
+        method: 'POST',
+        url: `/api/v1/finance/transactions/${txId}/reverse`,
+        headers: { authorization: `Bearer ${tenantAToken}` },
+      }),
+    ]);
+    expect([rev1.statusCode, rev2.statusCode].sort()).toEqual([200, 422]);
+    const revOk = rev1.statusCode === 200 ? rev1 : rev2;
+    const revId = revOk.json().data.id;
+
+    // Reversing a reversal entry must be rejected
+    const revOfRev = await app.inject({
       method: 'POST',
-      url: `/api/v1/finance/transactions/${txId}/reverse`,
+      url: `/api/v1/finance/transactions/${revId}/reverse`,
       headers: { authorization: `Bearer ${tenantAToken}` },
     });
-    expect(rev.statusCode).toBe(200);
+    expect(revOfRev.statusCode).toBe(422);
 
     // Account balance should be back to 0.0000
     const accRes = await app.inject({
@@ -251,5 +268,17 @@ describe('Phase 1 Database & Security Integration Tests', () => {
       headers: { authorization: `Bearer ${tenantAToken}` },
     });
     expect(accRes.json().data[0].balance).toBe('0');
+
+    // Dashboard analytics must not count reversal counter-entry as an operating expense or income
+    const dashRes = await app.inject({
+      method: 'GET',
+      url: '/api/v1/analytics/dashboard',
+      headers: { authorization: `Bearer ${tenantAToken}` },
+    });
+    expect(dashRes.statusCode).toBe(200);
+    const kpis = dashRes.json().data.kpis;
+    expect(kpis.totalIncome).toBe('0.00');
+    expect(kpis.totalExpenses).toBe('0.00');
+    expect(kpis.cashBalance).toBe('0.00');
   });
 });

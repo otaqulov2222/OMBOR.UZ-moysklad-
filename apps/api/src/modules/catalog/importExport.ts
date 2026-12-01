@@ -61,7 +61,7 @@ export function buildExportBuffer(
     return Buffer.from('\uFEFF' + csv, 'utf8');
   }
   const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, 'Products');
+  XLSX.utils.book_append_sheet(wb, ws, locale === 'ru' ? 'Товары' : 'Mahsulotlar');
   return Buffer.from(XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }));
 }
 

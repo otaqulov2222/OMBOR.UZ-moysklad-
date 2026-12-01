@@ -16,11 +16,14 @@ import { ProcurementPage, PurchaseOrderDetailPage } from './pages/ProcurementPag
 import { SalesHubPage, CustomerOrderDetailPage } from './pages/SalesHubPage';
 import { CustomersListPage, CustomerDetailPage } from './pages/CustomersDetailPage';
 import {
+  DocumentsPage,
   EmployeesPage,
   FinancePage,
   GenericModulePage,
   IntegrationsPage,
   ManufacturingPage,
+  OrgSettingsPage,
+  TasksPage,
   WarehousesPage,
 } from './pages/ModulePages';
 
@@ -85,12 +88,12 @@ function ProtectedRoutes() {
         <Route path="/manufacturing" element={<ManufacturingPage />} />
         <Route path="/ecommerce" element={<GenericModulePage title={t.nav.ecommerce} description={t.nav.ecommerce} />} />
         <Route path="/marketplace" element={<IntegrationsPage />} />
-        <Route path="/documents" element={<GenericModulePage title={t.nav.documents} description={t.nav.documents} />} />
+        <Route path="/documents" element={<DocumentsPage />} />
         <Route path="/analytics" element={<DashboardPage />} />
-        <Route path="/tasks" element={<GenericModulePage title={t.nav.tasks} description={t.nav.tasks} />} />
+        <Route path="/tasks" element={<TasksPage />} />
         <Route path="/employees" element={<EmployeesPage />} />
         <Route path="/integrations" element={<IntegrationsPage />} />
-        <Route path="/settings" element={<GenericModulePage title={t.nav.settings} description={t.nav.settings} />} />
+        <Route path="/settings" element={<OrgSettingsPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>
     </Routes>

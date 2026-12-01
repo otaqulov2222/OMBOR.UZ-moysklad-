@@ -23,11 +23,12 @@ import {
   Split,
   Trash2,
   Unlock,
+  UserPlus,
   Wifi,
   WifiOff,
   XCircle,
 } from 'lucide-react';
-import { calcLineTotal, d, formatCurrency, PERMISSIONS } from '@ombor/shared';
+import { calcLineTotal, d, formatCurrency, localizeSystemName, PERMISSIONS } from '@ombor/shared';
 import { apiRequest } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
 import {
@@ -192,6 +193,9 @@ export function PosPage() {
   const [returnMethod, setReturnMethod] = useState<PayMethod>('CASH');
 
   const [shortcutsModal, setShortcutsModal] = useState(false);
+  const [quickCustomerModal, setQuickCustomerModal] = useState(false);
+  const [quickCustomerName, setQuickCustomerName] = useState('');
+  const [quickCustomerPhone, setQuickCustomerPhone] = useState('');
 
   const canDiscount = hasPermission(PERMISSIONS.POS_DISCOUNT);
   const canVoid = hasPermission(PERMISSIONS.POS_VOID);
@@ -199,7 +203,28 @@ export function PosPage() {
   const canRefundOverride = hasPermission(PERMISSIONS.POS_REFUND);
   const canCashIo = hasPermission(PERMISSIONS.POS_CASH_IO);
   const canXReport = hasPermission(PERMISSIONS.POS_X_REPORT);
+  const canReceipt = hasPermission(PERMISSIONS.WAREHOUSE_RECEIPT);
+  const canAddCustomer = hasPermission(PERMISSIONS.CRM_WRITE);
   const [pendingCheckoutKey, setPendingCheckoutKey] = useState<string>(() => crypto.randomUUID());
+
+  const createQuickCustomerMutation = useMutation({
+    mutationFn: () =>
+      apiRequest<CustomerItem>('/customers', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: quickCustomerName.trim(),
+          phone: quickCustomerPhone.trim() || undefined,
+        }),
+      }),
+    onSuccess: (created) => {
+      qc.invalidateQueries({ queryKey: ['pos-customers'] });
+      qc.invalidateQueries({ queryKey: ['customers'] });
+      setCustomerId(created.id);
+      setQuickCustomerModal(false);
+      setQuickCustomerName('');
+      setQuickCustomerPhone('');
+    },
+  });
 
   const refreshOfflineState = async () => {
     const [q, cached] = await Promise.all([getOfflineQueue(), getCachedPosProducts()]);
@@ -717,7 +742,7 @@ export function PosPage() {
               >
                 {registers.map((r) => (
                   <option key={r.id} value={r.id}>
-                    {r.name} ({r.warehouse.name})
+                    {localizeSystemName(r.name, locale)} ({localizeSystemName(r.warehouse.name, locale)})
                   </option>
                 ))}
               </select>
@@ -791,6 +816,42 @@ export function PosPage() {
         <div className="p-3 rounded-lg bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 text-xs text-indigo-700 dark:text-indigo-300 flex justify-between items-center">
           <span>{syncMessage}</span>
           <button onClick={() => setSyncMessage(null)} className="underline">{t.common.close}</button>
+        </div>
+      )}
+
+      {/* ALWAYS-VISIBLE SHIFT STATUS BANNER */}
+      {activeRegister && !openShift && (
+        <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div className="flex items-center gap-2.5 text-xs">
+            <Lock className="w-4 h-4 text-amber-600 shrink-0" />
+            <div>
+              <div className="font-semibold text-amber-900 dark:text-amber-200">
+                {t.pos.shiftClosed} — {localizeSystemName(activeRegister.name, locale)}
+              </div>
+              <div className="text-amber-700 dark:text-amber-300">{t.uxExtra.openShiftHint}</div>
+            </div>
+          </div>
+          <Button size="sm" onClick={() => setOpenShiftModal(true)}>
+            <Unlock className="w-3.5 h-3.5" />
+            {t.pos.openShift}
+          </Button>
+        </div>
+      )}
+
+      {openShift && activeRegister && (
+        <div className="px-3.5 py-2 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2">
+            <span className="w-2 h-2 rounded-full bg-emerald-500" />
+            <span className="font-semibold text-emerald-900 dark:text-emerald-200">
+              {t.pos.shiftOpen}: {openShift.shiftNumber || openShift.id.slice(0, 8)}
+            </span>
+            <span className="text-emerald-700 dark:text-emerald-300">
+              • {localizeSystemName(activeRegister.name, locale)} ({localizeSystemName(activeRegister.warehouse.name, locale)})
+            </span>
+          </div>
+          <span className="text-emerald-700 dark:text-emerald-300">
+            {new Date(openShift.openedAt).toLocaleString(numLocale)}
+          </span>
         </div>
       )}
 
@@ -919,18 +980,59 @@ export function PosPage() {
                 )}
               </div>
 
-              <select
-                value={customerId}
-                onChange={(e) => setCustomerId(e.target.value)}
-                className="w-full text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-1.5"
-              >
-                <option value="">{t.pos.walkInCustomer}</option>
-                {customers.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name} {c.phone ? `(${c.phone})` : ''}
-                  </option>
-                ))}
-              </select>
+              <div className="flex gap-1.5 items-center">
+                <select
+                  value={customerId}
+                  onChange={(e) => setCustomerId(e.target.value)}
+                  className="flex-1 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-1.5"
+                >
+                  <option value="">{t.pos.walkInCustomer}</option>
+                  {customers.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name} {c.phone ? `(${c.phone})` : ''}
+                    </option>
+                  ))}
+                </select>
+                {canAddCustomer && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => setQuickCustomerModal(true)}
+                    title={t.uxExtra.quickAddCustomer}
+                  >
+                    <UserPlus className="w-3.5 h-3.5" />
+                  </Button>
+                )}
+              </div>
+
+              {cart.some((c) => c.product.trackInventory && c.quantity > Number(c.product.available ?? 0)) && (
+                <div className="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs space-y-1.5">
+                  <div className="font-medium text-rose-700 dark:text-rose-300">
+                    {t.errors.INSUFFICIENT_STOCK}
+                  </div>
+                  <div className="text-[11px] text-rose-600 dark:text-rose-400">
+                    {t.uxExtra.insufficientStockHelp}
+                  </div>
+                  {canReceipt && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => {
+                        const bad = cart.find(
+                          (c) => c.product.trackInventory && c.quantity > Number(c.product.available ?? 0)
+                        );
+                        navigate(
+                          `/inventory?action=receipt&productId=${bad?.product.id ?? ''}&warehouseId=${activeRegister?.warehouseId ?? ''}`
+                        );
+                      }}
+                    >
+                      {t.uxExtra.quickRestock}
+                    </Button>
+                  )}
+                </div>
+              )}
 
               {cart.length === 0 ? (
                 <div className="py-12 text-center text-xs text-slate-400">{t.pos.emptyCart}</div>
@@ -1319,7 +1421,29 @@ export function PosPage() {
             </div>
           </div>
 
-          {checkoutError && <p className="text-xs text-rose-500">{checkoutError}</p>}
+          {checkoutError && (
+            <div className="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs space-y-1.5">
+              <p className="text-rose-600 dark:text-rose-300">{checkoutError}</p>
+              {canReceipt && cart.some((c) => c.product.trackInventory && c.quantity > Number(c.product.available ?? 0)) && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => {
+                    const bad = cart.find(
+                      (c) => c.product.trackInventory && c.quantity > Number(c.product.available ?? 0)
+                    );
+                    setCheckoutModal(false);
+                    navigate(
+                      `/inventory?action=receipt&productId=${bad?.product.id ?? ''}&warehouseId=${activeRegister?.warehouseId ?? ''}`
+                    );
+                  }}
+                >
+                  {t.uxExtra.quickRestock}
+                </Button>
+              )}
+            </div>
+          )}
 
           {paymentLines.some((l) => ['PAYME', 'CLICK', 'UZUM', 'QR'].includes(l.method)) && (
             <div className="p-2 rounded bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-[11px] text-amber-700 dark:text-amber-300">
@@ -1724,7 +1848,7 @@ export function PosPage() {
                   {t.pos.receiptNumber}: {receiptSale.receiptNumber}
                 </div>
                 <div className="text-[11px] text-slate-500">
-                  {new Date(receiptSale.createdAt).toLocaleString()}
+                  {new Date(receiptSale.createdAt).toLocaleString(numLocale)}
                 </div>
                 <div className="mt-1 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-sans font-semibold">
                   {t.pos.nonFiscalNotice}
@@ -1766,7 +1890,7 @@ export function PosPage() {
                 <div className="pt-1">
                   {receiptSale.payments.map((p) => (
                     <div key={p.id} className="flex justify-between text-slate-600">
-                      <span>{p.method}</span>
+                      <span>{methodLabels[p.method as PayMethod] ?? p.method}</span>
                       <span>{formatCurrency(p.amount, currency, numLocale)}</span>
                     </div>
                   ))}
@@ -1815,6 +1939,42 @@ export function PosPage() {
             <kbd className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 font-mono">F9</kbd>
           </div>
         </div>
+      </Modal>
+
+      {/* INLINE QUICK ADD CUSTOMER MODAL */}
+      <Modal
+        open={quickCustomerModal}
+        onClose={() => setQuickCustomerModal(false)}
+        title={t.uxExtra.quickAddCustomer}
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            createQuickCustomerMutation.mutate();
+          }}
+          className="space-y-3"
+        >
+          <Input
+            label={t.common.name}
+            value={quickCustomerName}
+            onChange={(e) => setQuickCustomerName(e.target.value)}
+            required
+          />
+          <Input
+            label={t.employees.phone}
+            placeholder="+998901234567"
+            value={quickCustomerPhone}
+            onChange={(e) => setQuickCustomerPhone(e.target.value)}
+          />
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="secondary" onClick={() => setQuickCustomerModal(false)}>
+              {t.common.cancel}
+            </Button>
+            <Button type="submit" disabled={createQuickCustomerMutation.isPending}>
+              {t.common.save}
+            </Button>
+          </div>
+        </form>
       </Modal>
     </div>
   );

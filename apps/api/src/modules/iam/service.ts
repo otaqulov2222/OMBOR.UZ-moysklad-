@@ -47,6 +47,36 @@ export async function registerOrganizationAndOwner(input: RegisterInput) {
     .replace(/^-|-$/g, '');
   const slug = `${slugBase || 'org'}-${crypto.randomBytes(3).toString('hex')}`;
 
+  const loc = input.locale === 'ru' ? 'ru' : 'uz';
+  const seedNames =
+    loc === 'ru'
+      ? {
+          branch: 'Основной филиал',
+          warehouse: 'Основной склад',
+          cashAcc: 'Основная касса',
+          register: 'Касса #1',
+          units: [
+            { name: 'Штука', shortName: 'шт', isFractional: false },
+            { name: 'Килограмм', shortName: 'кг', isFractional: true },
+            { name: 'Литр', shortName: 'л', isFractional: true },
+            { name: 'Метр', shortName: 'м', isFractional: true },
+          ],
+          tax: 'НДС 12%',
+        }
+      : {
+          branch: 'Asosiy filial',
+          warehouse: 'Asosiy ombor',
+          cashAcc: 'Asosiy kassa',
+          register: 'Kassa #1',
+          units: [
+            { name: 'Dona', shortName: 'dona', isFractional: false },
+            { name: 'Kilogramm', shortName: 'kg', isFractional: true },
+            { name: 'Litr', shortName: 'l', isFractional: true },
+            { name: 'Metr', shortName: 'm', isFractional: true },
+          ],
+          tax: 'QQS 12%',
+        };
+
   return prisma.$transaction(async (tx) => {
     const org = await tx.organization.create({
       data: {
@@ -60,7 +90,7 @@ export async function registerOrganizationAndOwner(input: RegisterInput) {
     const branch = await tx.branch.create({
       data: {
         organizationId: org.id,
-        name: 'Main Branch',
+        name: seedNames.branch,
         code: 'MAIN',
       },
     });
@@ -69,7 +99,7 @@ export async function registerOrganizationAndOwner(input: RegisterInput) {
       data: {
         organizationId: org.id,
         branchId: branch.id,
-        name: 'Main Warehouse',
+        name: seedNames.warehouse,
         code: 'WH-01',
         type: 'MAIN',
         isDefault: true,
@@ -79,7 +109,7 @@ export async function registerOrganizationAndOwner(input: RegisterInput) {
     const cashAcc = await tx.financialAccount.create({
       data: {
         organizationId: org.id,
-        name: 'Main Cash Register',
+        name: seedNames.cashAcc,
         type: 'CASH',
         currency: org.defaultCurrency,
       },
@@ -90,25 +120,20 @@ export async function registerOrganizationAndOwner(input: RegisterInput) {
         organizationId: org.id,
         branchId: branch.id,
         warehouseId: warehouse.id,
-        name: 'Kassa #1',
+        name: seedNames.register,
         code: 'POS-01',
         cashAccountId: cashAcc.id,
       },
     });
 
     await tx.unit.createMany({
-      data: [
-        { organizationId: org.id, name: 'Piece', shortName: 'pcs', isFractional: false },
-        { organizationId: org.id, name: 'Kilogram', shortName: 'kg', isFractional: true },
-        { organizationId: org.id, name: 'Liter', shortName: 'l', isFractional: true },
-        { organizationId: org.id, name: 'Meter', shortName: 'm', isFractional: true },
-      ],
+      data: seedNames.units.map((u) => ({ organizationId: org.id, ...u })),
     });
 
     await tx.taxRate.create({
       data: {
         organizationId: org.id,
-        name: 'VAT 12%',
+        name: seedNames.tax,
         ratePercent: 12,
         isDefault: true,
       },

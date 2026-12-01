@@ -71,21 +71,27 @@ export async function financeRoutes(app: FastifyInstance) {
       });
       if (existing) return existing;
 
+      await tx.$queryRaw`
+        SELECT id FROM "FinancialAccount"
+        WHERE id = ${body.accountId}::uuid AND "organizationId" = ${request.auth.organizationId}::uuid
+        FOR UPDATE
+      `;
       const account = await tx.financialAccount.findFirst({
         where: { id: body.accountId, organizationId: request.auth.organizationId },
       });
       if (!account) throw new NotFoundError('FinancialAccount');
 
       const amt = d(body.amount);
+      if (!amt.isFinite() || amt.lte(0)) {
+        throw new UnprocessableError('INVALID_AMOUNT', 'Transaction amount must be greater than zero');
+      }
       const baseAmount = amt.times(d(body.exchangeRate));
-      const newBalance =
-        body.type === 'INCOME'
-          ? d(account.balance.toString()).plus(amt)
-          : d(account.balance.toString()).minus(amt);
 
       await tx.financialAccount.update({
         where: { id: account.id },
-        data: { balance: newBalance.toFixed(4) },
+        data: {
+          balance: body.type === 'INCOME' ? { increment: amt.toFixed(4) } : { decrement: amt.toFixed(4) },
+        },
       });
 
       return tx.financialTransaction.create({
@@ -115,6 +121,11 @@ export async function financeRoutes(app: FastifyInstance) {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
 
     const reversal = await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`
+        SELECT id FROM "FinancialTransaction"
+        WHERE id = ${id}::uuid AND "organizationId" = ${request.auth.organizationId}::uuid
+        FOR UPDATE
+      `;
       const orig = await tx.financialTransaction.findFirst({
         where: { id, organizationId: request.auth.organizationId },
       });
@@ -122,17 +133,23 @@ export async function financeRoutes(app: FastifyInstance) {
       if (orig.status === 'REVERSED') {
         throw new UnprocessableError('ALREADY_REVERSED', 'Transaction is already reversed');
       }
+      if (orig.referenceType === 'REVERSAL') {
+        throw new UnprocessableError('CANNOT_REVERSE_REVERSAL', 'Reversal entries cannot be reversed again');
+      }
 
+      await tx.$queryRaw`
+        SELECT id FROM "FinancialAccount"
+        WHERE id = ${orig.accountId}::uuid AND "organizationId" = ${request.auth.organizationId}::uuid
+        FOR UPDATE
+      `;
       const account = await tx.financialAccount.findUniqueOrThrow({ where: { id: orig.accountId } });
       const origAmt = d(orig.amount.toString());
-      const restoredBalance =
-        orig.type === 'INCOME'
-          ? d(account.balance.toString()).minus(origAmt)
-          : d(account.balance.toString()).plus(origAmt);
 
       await tx.financialAccount.update({
         where: { id: account.id },
-        data: { balance: restoredBalance.toFixed(4) },
+        data: {
+          balance: orig.type === 'INCOME' ? { decrement: origAmt.toFixed(4) } : { increment: origAmt.toFixed(4) },
+        },
       });
 
       const rev = await tx.financialTransaction.create({
@@ -200,13 +217,23 @@ export async function financeRoutes(app: FastifyInstance) {
       }
 
       const amt = d(body.amount);
+      if (!amt.isFinite() || amt.lte(0)) {
+        throw new UnprocessableError('INVALID_AMOUNT', 'Transfer amount must be greater than zero');
+      }
+      const [firstAccId, secondAccId] = [fromAcc.id, toAcc.id].sort();
+      await tx.$queryRaw`
+        SELECT id FROM "FinancialAccount"
+        WHERE id IN (${firstAccId}::uuid, ${secondAccId}::uuid) AND "organizationId" = ${request.auth.organizationId}::uuid
+        ORDER BY id
+        FOR UPDATE
+      `;
       await tx.financialAccount.update({
         where: { id: fromAcc.id },
-        data: { balance: d(fromAcc.balance.toString()).minus(amt).toFixed(4) },
+        data: { balance: { decrement: amt.toFixed(4) } },
       });
       await tx.financialAccount.update({
         where: { id: toAcc.id },
-        data: { balance: d(toAcc.balance.toString()).plus(amt).toFixed(4) },
+        data: { balance: { increment: amt.toFixed(4) } },
       });
 
       const outTx = await tx.financialTransaction.create({

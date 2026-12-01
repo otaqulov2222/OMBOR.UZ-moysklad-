@@ -162,9 +162,10 @@ export function ProductDetailPage() {
 
         {tab === 'prices' && (
           <div className="space-y-4 text-xs">
-            <div className="grid grid-cols-3 gap-4">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
               <div><div className="text-slate-400">{t.catalog.purchasePrice}</div><div className="text-base font-semibold">{formatCurrency(product.purchasePrice, currency, numLocale)}</div></div>
               <div><div className="text-slate-400">{t.catalog.salePrice}</div><div className="text-base font-semibold">{formatCurrency(product.salePrice, currency, numLocale)}</div></div>
+              <div><div className="text-slate-400">{t.uxExtra.minSalePrice}</div><div className="text-base font-semibold">{formatCurrency((product as { minSalePrice?: string }).minSalePrice ?? '0', currency, numLocale)}</div></div>
               <div><div className="text-slate-400">{t.catalog.wholesalePrice}</div><div className="text-base font-semibold">{formatCurrency(product.wholesalePrice, currency, numLocale)}</div></div>
             </div>
             <h3 className="font-semibold pt-2">{t.catalog.history}</h3>

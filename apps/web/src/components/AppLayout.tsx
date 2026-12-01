@@ -1,16 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   LayoutDashboard,
   Package,
   FolderTree,
-  Tags,
-  ListChecks,
   Warehouse,
   Boxes,
   ClipboardCheck,
-  CalendarClock,
-  FileSpreadsheet,
   ShoppingCart,
   Receipt,
   MonitorSmartphone,
@@ -18,10 +15,7 @@ import {
   Truck,
   Landmark,
   Factory,
-  Globe,
-  Store,
   FileText,
-  BarChart3,
   CheckSquare,
   UserCog,
   Plug,
@@ -35,16 +29,24 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Building2,
+  Menu,
+  X,
 } from 'lucide-react';
+import { localizeStatus } from '@ombor/shared';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
-import { Modal } from './ui';
+import { Badge, Button, Modal } from './ui';
+import { QuickActionsModal, type QuickActionKind } from './QuickActionsModal';
 
 export function AppLayout() {
   const { profile, darkMode, toggleDarkMode, locale, setLocale, t, logout } = useAuth();
   const navigate = useNavigate();
+  const qc = useQueryClient();
   const [collapsed, setCollapsed] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [quickAction, setQuickAction] = useState<QuickActionKind | null>(null);
+  const [notifOpen, setNotifOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [searchResults, setSearchResults] = useState<{
     products: Array<{ id: string; name: string; sku: string }>;
@@ -52,40 +54,44 @@ export function AppLayout() {
     orders: Array<{ id: string; orderNumber: string; status: string }>;
   } | null>(null);
 
+  const { data: notifications = [] } = useQuery({
+    queryKey: ['notifications'],
+    queryFn: () =>
+      apiRequest<Array<{ id: string; title: string; message?: string; isRead: boolean; createdAt: string }>>(
+        '/notifications'
+      ),
+  });
+  const unreadCount = notifications.filter((n) => !n.isRead).length;
+
+  const markNotifRead = async (id: string) => {
+    try {
+      await apiRequest(`/notifications/${id}/read`, { method: 'POST' });
+      qc.invalidateQueries({ queryKey: ['notifications'] });
+    } catch {
+      // Ignore transient error
+    }
+  };
+
   const navGroups = [
     {
       label: t.nav.core,
       items: [
         { to: '/', label: t.nav.dashboard, icon: LayoutDashboard },
+        { to: '/pos', label: t.nav.pos, icon: MonitorSmartphone },
         { to: '/products', label: t.nav.products, icon: Package },
         { to: '/categories', label: t.nav.categories, icon: FolderTree },
-        { to: '/price-lists', label: t.nav.priceLists, icon: ListChecks },
-        { to: '/catalog-settings', label: `${t.nav.brands} / ${t.nav.units}`, icon: Tags },
         { to: '/warehouses', label: t.nav.warehouses, icon: Warehouse },
         { to: '/inventory', label: t.nav.inventory, icon: Boxes },
         { to: '/inventory-counts', label: t.nav.inventoryCounts, icon: ClipboardCheck },
-        { to: '/batches', label: t.nav.batches, icon: CalendarClock },
-        { to: '/inventory-reports', label: t.nav.inventoryReports, icon: FileSpreadsheet },
       ],
     },
     {
       label: t.nav.commercial,
       items: [
-        { to: '/purchases', label: t.nav.purchases, icon: ShoppingCart },
-        { to: '/purchases/requests', label: t.procurement.requests, icon: FileText },
-        { to: '/purchases/invoices', label: t.procurement.invoices, icon: Receipt },
-        { to: '/purchases/payments', label: t.procurement.payments, icon: Landmark },
-        { to: '/purchases/reports', label: t.procurement.reports, icon: BarChart3 },
-        { to: '/suppliers', label: t.nav.suppliers, icon: Truck },
         { to: '/sales', label: t.nav.sales, icon: Receipt },
-        { to: '/sales/quotations', label: t.sales.quotations, icon: FileText },
-        { to: '/sales/shipments', label: t.sales.shipments, icon: Truck },
-        { to: '/sales/invoices', label: t.sales.invoices, icon: Receipt },
-        { to: '/sales/payments', label: t.sales.payments, icon: Landmark },
-        { to: '/sales/reports', label: t.sales.reports, icon: BarChart3 },
-        { to: '/pos', label: t.nav.pos, icon: MonitorSmartphone },
-        { to: '/pos/settings', label: t.pos.settings, icon: Settings },
+        { to: '/purchases', label: t.nav.purchases, icon: ShoppingCart },
         { to: '/customers', label: t.nav.customers, icon: Users },
+        { to: '/suppliers', label: t.nav.suppliers, icon: Truck },
       ],
     },
     {
@@ -93,10 +99,7 @@ export function AppLayout() {
       items: [
         { to: '/finance', label: t.nav.finance, icon: Landmark },
         { to: '/manufacturing', label: t.nav.manufacturing, icon: Factory },
-        { to: '/ecommerce', label: t.nav.ecommerce, icon: Globe },
-        { to: '/marketplace', label: t.nav.marketplace, icon: Store },
         { to: '/documents', label: t.nav.documents, icon: FileText },
-        { to: '/analytics', label: t.nav.analytics, icon: BarChart3 },
       ],
     },
     {
@@ -104,6 +107,7 @@ export function AppLayout() {
       items: [
         { to: '/tasks', label: t.nav.tasks, icon: CheckSquare },
         { to: '/employees', label: t.nav.employees, icon: UserCog },
+        { to: '/pos/settings', label: t.pos.settings, icon: Settings },
         { to: '/integrations', label: t.nav.integrations, icon: Plug },
         { to: '/settings', label: t.nav.settings, icon: Settings },
       ],
@@ -139,10 +143,18 @@ export function AppLayout() {
 
   return (
     <div className="h-screen overflow-hidden flex bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
+      {mobileMenuOpen && (
+        <div
+          className="fixed inset-0 z-40 bg-slate-950/50 lg:hidden"
+          onClick={() => setMobileMenuOpen(false)}
+        />
+      )}
       <aside
         className={`${
           collapsed ? 'w-16' : 'w-60'
-        } h-full shrink-0 border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-col transition-all duration-150`}
+        } fixed inset-y-0 left-0 z-50 lg:static h-full shrink-0 border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-col transition-all duration-150 ${
+          mobileMenuOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
+        }`}
       >
         <div className="h-14 shrink-0 flex items-center justify-between px-3.5 border-b border-slate-200 dark:border-slate-800">
           {!collapsed && (
@@ -153,12 +165,22 @@ export function AppLayout() {
               <span>{t.common.appName}</span>
             </div>
           )}
-          <button
-            onClick={() => setCollapsed((c) => !c)}
-            className="p-1.5 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
-          >
-            {collapsed ? <PanelLeftOpen className="w-4 h-4" /> : <PanelLeftClose className="w-4 h-4" />}
-          </button>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => setCollapsed((c) => !c)}
+              className="hidden lg:inline-flex p-1.5 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+            >
+              {collapsed ? <PanelLeftOpen className="w-4 h-4" /> : <PanelLeftClose className="w-4 h-4" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(false)}
+              className="lg:hidden p-1.5 rounded-md text-slate-400 hover:text-slate-700"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
         <nav className="flex-1 overflow-y-auto py-3 px-2 space-y-4">
@@ -177,6 +199,7 @@ export function AppLayout() {
                       key={item.to}
                       to={item.to}
                       end={item.to === '/'}
+                      onClick={() => setMobileMenuOpen(false)}
                       className={({ isActive }) =>
                         `flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${
                           isActive
@@ -198,7 +221,14 @@ export function AppLayout() {
 
       <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
         <header className="h-14 shrink-0 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 flex-1 max-w-md">
+          <div className="flex items-center gap-2 flex-1 max-w-md">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              className="lg:hidden p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300"
+            >
+              <Menu className="w-4 h-4" />
+            </button>
             <button
               onClick={() => setSearchOpen(true)}
               className="w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs text-slate-400 hover:border-slate-300"
@@ -207,14 +237,13 @@ export function AppLayout() {
                 <Search className="w-3.5 h-3.5 shrink-0" />
                 {t.nav.searchPlaceholder}
               </span>
-              <kbd className="px-1.5 py-0.5 text-[10px] rounded bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+              <kbd className="hidden sm:inline px-1.5 py-0.5 text-[10px] rounded bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
                 Ctrl+K
               </kbd>
             </button>
           </div>
 
           <div className="flex items-center gap-2">
-            {/* Bilingual Language Switcher */}
             <div className="flex items-center rounded-lg border border-slate-200 dark:border-slate-700 p-0.5 bg-slate-50 dark:bg-slate-950 text-xs">
               <button
                 type="button"
@@ -247,14 +276,16 @@ export function AppLayout() {
             </div>
 
             <button
-              onClick={() => navigate('/sales')}
-              className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-medium hover:bg-indigo-700"
+              type="button"
+              onClick={() => setQuickAction('menu')}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-medium hover:bg-indigo-700"
             >
               <Plus className="w-3.5 h-3.5" />
-              {t.nav.quickOrder}
+              <span className="hidden sm:inline">{t.quickActions.launcher}</span>
             </button>
 
             <button
+              type="button"
               onClick={toggleDarkMode}
               className="p-2 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
             >
@@ -262,10 +293,15 @@ export function AppLayout() {
             </button>
 
             <button
-              onClick={() => navigate('/settings')}
-              className="p-2 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+              type="button"
+              onClick={() => setNotifOpen(true)}
+              className="relative p-2 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+              title={t.settings.notificationsTab}
             >
               <Bell className="w-4 h-4" />
+              {unreadCount > 0 && (
+                <span className="absolute top-1 right-1 w-2 h-2 rounded-full bg-rose-500" />
+              )}
             </button>
 
             <div className="h-5 w-px bg-slate-200 dark:bg-slate-800 mx-1" />
@@ -273,9 +309,10 @@ export function AppLayout() {
             <div className="flex items-center gap-2">
               <div className="hidden sm:block text-right">
                 <div className="text-xs font-medium leading-tight">{profile?.user.fullName}</div>
-                <div className="text-[10px] text-slate-400">{profile?.role.name}</div>
+                <div className="text-[10px] text-slate-400">{localizeStatus(profile?.role.name, locale)}</div>
               </div>
               <button
+                type="button"
                 onClick={logout}
                 className="p-2 rounded-lg text-slate-500 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
                 title={t.auth.signOut}
@@ -290,6 +327,37 @@ export function AppLayout() {
           <Outlet />
         </main>
       </div>
+
+      <QuickActionsModal
+        action={quickAction}
+        onSelectAction={(kind) => setQuickAction(kind)}
+        onClose={() => setQuickAction(null)}
+      />
+
+      <Modal open={notifOpen} onClose={() => setNotifOpen(false)} title={t.settings.notificationsTab}>
+        {notifications.length === 0 ? (
+          <p className="text-xs text-slate-500 py-4 text-center">{t.settings.noNotifications}</p>
+        ) : (
+          <div className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+            {notifications.map((n) => (
+              <div key={n.id} className="py-2.5 flex items-start justify-between gap-2">
+                <div>
+                  <div className="font-medium flex items-center gap-1.5">
+                    {n.title}
+                    {!n.isRead && <Badge color="indigo">!</Badge>}
+                  </div>
+                  {n.message && <div className="text-slate-500 mt-0.5">{n.message}</div>}
+                </div>
+                {!n.isRead && (
+                  <Button size="sm" variant="secondary" onClick={() => markNotifRead(n.id)}>
+                    {t.settings.markRead}
+                  </Button>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </Modal>
 
       <Modal open={searchOpen} onClose={() => setSearchOpen(false)} title={t.nav.commandCenter}>
         <div className="space-y-3">

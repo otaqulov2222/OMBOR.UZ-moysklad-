@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { FileText, MonitorSmartphone, Plus, RotateCcw, Settings } from 'lucide-react';
-import { formatCurrency } from '@ombor/shared';
+import { formatCurrency, localizeSystemName } from '@ombor/shared';
 import { apiRequest } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
 import { Badge, Button, Card, EmptyState, Input, Modal, PageHeader } from '../components/ui';
@@ -256,7 +256,7 @@ export function PosSettingsPage() {
               <Card key={r.id} className="p-4 space-y-3">
                 <div className="flex items-start justify-between">
                   <div>
-                    <div className="font-semibold text-sm">{r.name}</div>
+                    <div className="font-semibold text-sm">{localizeSystemName(r.name, locale)}</div>
                     <div className="text-xs text-slate-400">{r.code || '-'}</div>
                   </div>
                   <Badge color={r.isActive ? 'emerald' : 'slate'}>
@@ -265,7 +265,7 @@ export function PosSettingsPage() {
                 </div>
                 <div className="text-xs text-slate-500 space-y-1">
                   <div>
-                    {t.wms.warehousesTitle}: <span className="font-medium text-slate-700 dark:text-slate-200">{r.warehouse.name}</span>
+                    {t.wms.warehousesTitle}: <span className="font-medium text-slate-700 dark:text-slate-200">{localizeSystemName(r.warehouse.name, locale)}</span>
                   </div>
                   <div>
                     {t.pos.receiptSettings}: <span className="font-medium text-slate-700 dark:text-slate-200">{r.receiptWidth}</span>

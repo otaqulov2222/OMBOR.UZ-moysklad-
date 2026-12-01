@@ -50,6 +50,7 @@ export function ProductsPage() {
     categoryId: '',
     purchasePrice: '0',
     salePrice: '0',
+    minSalePrice: '0',
     wholesalePrice: '0',
     minStock: '5',
     trackBatch: false,
@@ -94,6 +95,7 @@ export function ProductsPage() {
         categoryId: '',
         purchasePrice: '0',
         salePrice: '0',
+        minSalePrice: '0',
         wholesalePrice: '0',
         minStock: '5',
         trackBatch: false,
@@ -386,7 +388,7 @@ export function ProductsPage() {
               </select>
             </div>
           </div>
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             <Input
               label={t.catalog.purchasePrice}
               type="number"
@@ -400,6 +402,13 @@ export function ProductsPage() {
               step="0.01"
               value={form.salePrice}
               onChange={(e) => setForm({ ...form, salePrice: e.target.value })}
+            />
+            <Input
+              label={t.uxExtra.minSalePrice}
+              type="number"
+              step="0.01"
+              value={form.minSalePrice}
+              onChange={(e) => setForm({ ...form, minSalePrice: e.target.value })}
             />
             <Input
               label={t.catalog.minStock}
