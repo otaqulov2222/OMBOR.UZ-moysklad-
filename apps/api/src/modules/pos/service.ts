@@ -5,6 +5,12 @@ import { nextDocumentNumber } from '../../lib/docSequence.js';
 import { ConflictError, ForbiddenError, NotFoundError, UnprocessableError } from '../../lib/errors.js';
 import { recordAudit } from '../../lib/audit.js';
 import { applyStockMovement } from '../warehouse/service.js';
+import {
+  lockCustomerForUpdate,
+  processPosLoyaltyEarn,
+  processPosLoyaltyRedeem,
+} from '../crm/loyalty.service.js';
+import { postJournalByCodes, resolveCashOrBankCoaCode } from '../finance/accounting.service.js';
 
 export interface PosSaleItemInput {
   productId: string;
@@ -470,6 +476,18 @@ export async function processPosSale(
     );
   }
 
+  const hasLoyaltyPay = input.payments.some((p) => p.method === 'LOYALTY');
+  if (hasLoyaltyPay && !input.customerId) {
+    throw new UnprocessableError('CUSTOMER_REQUIRED_FOR_LOYALTY', 'Customer must be selected for LOYALTY payment');
+  }
+  if (input.customerId) {
+    const custExists = await tx.customer.findFirst({
+      where: { id: input.customerId, organizationId },
+      select: { id: true },
+    });
+    if (!custExists) throw new NotFoundError('Customer');
+  }
+
   const receiptNumber = await nextDocumentNumber(tx, organizationId, 'POS_SALE', 'CHK');
   const mergedNotes = [input.notes, reconciliationNote].filter(Boolean).join(' ') || null;
 
@@ -501,6 +519,29 @@ export async function processPosSale(
     },
     include: { items: true },
   });
+
+  // Global Lock Order #2.5: Lock Customer FOR UPDATE before StockBalance & FinancialAccount
+  let loyaltyRedeemedAmount = d(0);
+  if (input.customerId) {
+    await lockCustomerForUpdate(tx, organizationId, input.customerId);
+    for (let i = 0; i < input.payments.length; i++) {
+      const p = input.payments[i];
+      if (p.method !== 'LOYALTY') continue;
+      const amt = d(p.amount);
+      loyaltyRedeemedAmount = loyaltyRedeemedAmount.plus(amt);
+      await processPosLoyaltyRedeem(tx, {
+        organizationId,
+        branchId: register.branchId,
+        customerId: input.customerId,
+        saleId: created.id,
+        receiptNumber,
+        saleTotal: totalAmount.toFixed(4),
+        loyaltyAmount: amt.toFixed(4),
+        paymentIdx: i,
+        userId,
+      });
+    }
+  }
 
   // Global Lock Order #3: StockBalance sorted deterministically by productId
   const sortedStockItems = [...preparedItems].sort((a, b) => a.productId.localeCompare(b.productId));
@@ -613,7 +654,7 @@ export async function processPosSale(
     });
   }
 
-  // Update customer stats if linked
+  // Update customer stats & award loyalty points if linked (Customer row already locked FOR UPDATE)
   if (input.customerId) {
     const customer = await tx.customer.findFirst({
       where: { id: input.customerId, organizationId },
@@ -624,7 +665,18 @@ export async function processPosSale(
         data: {
           totalSpent: { increment: totalAmount.toFixed(4) },
           ordersCount: { increment: 1 },
+          lastPurchaseAt: new Date(),
         },
+      });
+      await processPosLoyaltyEarn(tx, {
+        organizationId,
+        branchId: register.branchId,
+        customerId: customer.id,
+        saleId: created.id,
+        receiptNumber,
+        totalAmount: totalAmount.toFixed(4),
+        loyaltyRedeemedAmount: loyaltyRedeemedAmount.toFixed(4),
+        userId,
       });
     }
   }
@@ -673,6 +725,70 @@ export async function processPosSale(
     },
     tx
   );
+
+  // Double-Entry Accounting Journal for POS Sale (Cash/Bank/PaymentSystem/Loyalty -> SalesRevenue + VAT + COGS)
+  const jeLines: Array<{ code: string; debit?: string; credit?: string; description?: string }> = [];
+  let sumPaymentsDr = d(0);
+  for (const p of sortedPayments) {
+    if (p.method === 'LOYALTY') {
+      const lAmt = d(p.amt.toFixed(4));
+      if (lAmt.greaterThan(0)) {
+        jeLines.push({ code: '2310', debit: lAmt.toFixed(4), description: `Loyalty redeem ${receiptNumber}` });
+        sumPaymentsDr = sumPaymentsDr.plus(lAmt);
+      }
+      continue;
+    }
+    const netDr = d(p.netCollected.toFixed(4));
+    if (netDr.greaterThan(0)) {
+      const code = p.accountId
+        ? await resolveCashOrBankCoaCode(tx, organizationId, p.accountId)
+        : ['PAYME', 'CLICK', 'UZUM', 'QR'].includes(p.method)
+          ? '1030'
+          : ['CARD', 'BANK'].includes(p.method)
+            ? '1020'
+            : '1010';
+      jeLines.push({ code, debit: netDr.toFixed(4), description: `POS ${p.method} ${receiptNumber}` });
+      sumPaymentsDr = sumPaymentsDr.plus(netDr);
+    }
+  }
+
+  if (sumPaymentsDr.greaterThan(0)) {
+    const roundedTax = d(taxTotal.toFixed(4));
+    const effectiveTax = roundedTax.greaterThan(0) && roundedTax.lessThanOrEqualTo(sumPaymentsDr) ? roundedTax : d(0);
+    const effectiveRev = sumPaymentsDr.minus(effectiveTax);
+    if (effectiveRev.greaterThan(0)) {
+      jeLines.push({ code: '4010', credit: effectiveRev.toFixed(4), description: `POS Revenue ${receiptNumber}` });
+    }
+    if (effectiveTax.greaterThan(0)) {
+      jeLines.push({ code: '2210', credit: effectiveTax.toFixed(4), description: `POS Output VAT ${receiptNumber}` });
+    }
+  }
+
+  let totalCogs = d(0);
+  for (const item of sortedStockItems) {
+    if (item.trackInventory && d(item.purchasePrice).greaterThan(0)) {
+      totalCogs = totalCogs.plus(d(item.quantity).times(d(item.purchasePrice)));
+    }
+  }
+  const roundedCogs = d(totalCogs.toFixed(4));
+  if (roundedCogs.greaterThan(0)) {
+    jeLines.push({ code: '5010', debit: roundedCogs.toFixed(4), description: `POS COGS ${receiptNumber}` });
+    jeLines.push({ code: '1310', credit: roundedCogs.toFixed(4), description: `POS Inventory issue ${receiptNumber}` });
+  }
+
+  if (jeLines.length >= 2) {
+    await postJournalByCodes(tx, {
+      organizationId,
+      branchId: register.branchId,
+      entryDate: created.offlineCreatedAt ?? new Date(),
+      description: `POS Sale ${receiptNumber}`,
+      referenceType: 'POS_SALE',
+      referenceId: created.id,
+      idempotencyKey: `je:pos-sale:${created.id}`,
+      createdById: userId,
+      lines: jeLines,
+    });
+  }
 
   return tx.posSale.findUniqueOrThrow({
     where: { id: created.id },

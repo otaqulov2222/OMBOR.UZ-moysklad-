@@ -70,6 +70,7 @@ interface CustomerItem {
   id: string;
   name: string;
   phone?: string | null;
+  loyaltyPoints?: string;
 }
 
 interface CartItem {
@@ -153,6 +154,7 @@ export function PosPage() {
   const [cart, setCart] = useState<CartItem[]>([]);
   const [orderDiscountPercent, setOrderDiscountPercent] = useState<number>(0);
   const [customerId, setCustomerId] = useState<string>('');
+  const [customerSearch, setCustomerSearch] = useState<string>('');
 
   const [isOnline, setIsOnline] = useState<boolean>(() => navigator.onLine);
   const [offlineQueue, setOfflineQueue] = useState<OfflineSaleRecord[]>([]);
@@ -602,6 +604,8 @@ export function PosPage() {
       qc.invalidateQueries({ queryKey: ['pos-products'] });
       qc.invalidateQueries({ queryKey: ['stock-balances'] });
       qc.invalidateQueries({ queryKey: ['pos-sales'] });
+      qc.invalidateQueries({ queryKey: ['pos-customers'] });
+      qc.invalidateQueries({ queryKey: ['customers'] });
     },
     onError: (err: unknown) => {
       setCheckoutError(apiErrorMessage(err));
@@ -677,6 +681,8 @@ export function PosPage() {
       qc.invalidateQueries({ queryKey: ['pos-sales'] });
       qc.invalidateQueries({ queryKey: ['pos-products'] });
       qc.invalidateQueries({ queryKey: ['stock-balances'] });
+      qc.invalidateQueries({ queryKey: ['pos-customers'] });
+      qc.invalidateQueries({ queryKey: ['customers'] });
     },
   });
 
@@ -708,6 +714,8 @@ export function PosPage() {
       qc.invalidateQueries({ queryKey: ['pos-sales'] });
       qc.invalidateQueries({ queryKey: ['pos-products'] });
       qc.invalidateQueries({ queryKey: ['stock-balances'] });
+      qc.invalidateQueries({ queryKey: ['pos-customers'] });
+      qc.invalidateQueries({ queryKey: ['customers'] });
     },
   });
 
@@ -993,30 +1001,54 @@ export function PosPage() {
                 )}
               </div>
 
-              <div className="flex gap-1.5 items-center">
-                <select
-                  value={customerId}
-                  onChange={(e) => setCustomerId(e.target.value)}
-                  className="flex-1 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-1.5"
-                >
-                  <option value="">{t.pos.walkInCustomer}</option>
-                  {customers.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name} {c.phone ? `(${c.phone})` : ''}
-                    </option>
-                  ))}
-                </select>
-                {canAddCustomer && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="secondary"
-                    onClick={() => setQuickCustomerModal(true)}
-                    title={t.uxExtra.quickAddCustomer}
+              <div className="space-y-1.5">
+                <input
+                  value={customerSearch}
+                  onChange={(e) => setCustomerSearch(e.target.value)}
+                  placeholder={t.common.search}
+                  className="w-full text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-1"
+                />
+                <div className="flex gap-1.5 items-center">
+                  <select
+                    value={customerId}
+                    onChange={(e) => setCustomerId(e.target.value)}
+                    className="flex-1 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-1.5"
                   >
-                    <UserPlus className="w-3.5 h-3.5" />
-                  </Button>
-                )}
+                    <option value="">{t.pos.walkInCustomer}</option>
+                    {customers
+                      .filter((c) => {
+                        const q = customerSearch.trim().toLowerCase();
+                        if (!q) return true;
+                        return c.name.toLowerCase().includes(q) || (c.phone ?? '').toLowerCase().includes(q);
+                      })
+                      .map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name} {c.phone ? `(${c.phone})` : ''}
+                        </option>
+                      ))}
+                  </select>
+                  {canAddCustomer && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => setQuickCustomerModal(true)}
+                      title={t.uxExtra.quickAddCustomer}
+                    >
+                      <UserPlus className="w-3.5 h-3.5" />
+                    </Button>
+                  )}
+                </div>
+                {customerId && (() => {
+                  const sel = customers.find((c) => c.id === customerId);
+                  if (!sel) return null;
+                  return (
+                    <div className="text-[11px] flex items-center justify-between px-2 py-1 rounded bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300">
+                      <span>{t.crm.bonusBalance}</span>
+                      <span className="font-semibold tabular-nums">{Number(sel.loyaltyPoints ?? 0).toLocaleString(numLocale)}</span>
+                    </div>
+                  );
+                })()}
               </div>
 
               {cart.some((c) => c.product.trackInventory && c.quantity > Number(c.product.available ?? 0)) && (

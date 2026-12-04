@@ -9,6 +9,8 @@ import { prisma } from '../../lib/prisma.js';
 import { hashToken } from '../../lib/crypto.js';
 import { ConflictError, UnauthorizedError, NotFoundError } from '../../lib/errors.js';
 import { recordAudit } from '../../lib/audit.js';
+import { ensureDefaultPipeline } from '../crm/service.js';
+import { ensureDefaultChartOfAccounts } from '../finance/accounting.service.js';
 
 export interface RegisterInput {
   organizationName: string;
@@ -138,6 +140,9 @@ export async function registerOrganizationAndOwner(input: RegisterInput) {
         isDefault: true,
       },
     });
+
+    await ensureDefaultPipeline(tx, org.id);
+    await ensureDefaultChartOfAccounts(tx, org.id);
 
     let ownerRoleId = '';
     for (const [roleName, def] of Object.entries(DEFAULT_ROLE_DEFINITIONS)) {

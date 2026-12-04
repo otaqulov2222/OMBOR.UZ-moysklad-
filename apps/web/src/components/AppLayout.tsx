@@ -91,6 +91,7 @@ export function AppLayout() {
         { to: '/sales', label: t.nav.sales, icon: Receipt },
         { to: '/purchases', label: t.nav.purchases, icon: ShoppingCart },
         { to: '/customers', label: t.nav.customers, icon: Users },
+        { to: '/crm', label: t.crm.hubTitle, icon: Building2 },
         { to: '/suppliers', label: t.nav.suppliers, icon: Truck },
       ],
     },

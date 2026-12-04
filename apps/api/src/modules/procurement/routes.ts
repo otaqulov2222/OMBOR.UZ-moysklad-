@@ -8,6 +8,7 @@ import { nextDocumentNumber } from '../../lib/docSequence.js';
 import { recordAudit } from '../../lib/audit.js';
 import { ConflictError, NotFoundError, UnprocessableError } from '../../lib/errors.js';
 import { applyStockMovement } from '../warehouse/service.js';
+import { postJournalByCodes, resolveCashOrBankCoaCode } from '../finance/accounting.service.js';
 
 export async function procurementRoutes(app: FastifyInstance) {
   // ============================================================================
@@ -502,6 +503,27 @@ export async function procurementRoutes(app: FastifyInstance) {
         data: { balance: { increment: inv.totalAmount } },
       });
 
+      const invTotal = d(inv.totalAmount.toString());
+      const invTax = d(inv.taxAmount.toString());
+      const invNet = invTotal.minus(invTax);
+      const supLines: Array<{ code: string; debit?: string; credit?: string; description?: string }> = [
+        { code: '1310', debit: (invNet.greaterThan(0) ? invNet : invTotal).toFixed(4), description: `Supplier Invoice ${inv.invoiceNumber}` },
+      ];
+      if (invTax.greaterThan(0) && invNet.greaterThan(0)) {
+        supLines.push({ code: '1410', debit: invTax.toFixed(4), description: `Input VAT ${inv.invoiceNumber}` });
+      }
+      supLines.push({ code: '2110', credit: invTotal.toFixed(4), description: `Supplier Invoice ${inv.invoiceNumber}` });
+      await postJournalByCodes(tx, {
+        organizationId: request.auth.organizationId,
+        description: `Supplier Invoice ${inv.invoiceNumber}`,
+        currency: inv.currency,
+        referenceType: 'SUPPLIER_INVOICE',
+        referenceId: inv.id,
+        idempotencyKey: `je:sup-inv:${inv.id}`,
+        createdById: request.auth.userId,
+        lines: supLines,
+      });
+
       return tx.supplierInvoice.update({ where: { id }, data: { status: 'APPROVED' } });
     });
     return { success: true, data: updated };
@@ -620,6 +642,22 @@ export async function procurementRoutes(app: FastifyInstance) {
         where: { id: ret.supplierId },
         data: { balance: { decrement: ret.totalAmount } },
       });
+
+      const prAmt = d(ret.totalAmount.toString());
+      if (prAmt.greaterThan(0)) {
+        await postJournalByCodes(tx, {
+          organizationId: request.auth.organizationId,
+          description: `Purchase return ${ret.returnNumber}`,
+          referenceType: 'PURCHASE_RETURN',
+          referenceId: ret.id,
+          idempotencyKey: `je:prn:${ret.id}`,
+          createdById: request.auth.userId,
+          lines: [
+            { code: '2110', debit: prAmt.toFixed(4), description: `Purchase return ${ret.returnNumber}` },
+            { code: '1310', credit: prAmt.toFixed(4), description: `Purchase return ${ret.returnNumber}` },
+          ],
+        });
+      }
 
       return tx.purchaseReturn.update({ where: { id: ret.id }, data: { status: 'COMPLETED' } });
     });
@@ -750,6 +788,26 @@ export async function procurementRoutes(app: FastifyInstance) {
       await tx.supplier.update({
         where: { id: body.supplierId },
         data: { balance: { decrement: amt.toFixed(4) } },
+      });
+
+      const spCoaCode = await resolveCashOrBankCoaCode(tx, request.auth.organizationId, account.id);
+      const spJe = await postJournalByCodes(tx, {
+        organizationId: request.auth.organizationId,
+        branchId: account.branchId,
+        description: `Supplier payment ${paymentNumber}`,
+        currency: account.currency,
+        referenceType: 'SUPPLIER_PAYMENT',
+        referenceId: created.id,
+        idempotencyKey: `je:spay:${created.id}`,
+        createdById: request.auth.userId,
+        lines: [
+          { code: '2110', debit: amt.toFixed(4), description: `Supplier payment ${paymentNumber}` },
+          { code: spCoaCode, credit: amt.toFixed(4), description: `Supplier payment ${paymentNumber}` },
+        ],
+      });
+      await tx.financialTransaction.update({
+        where: { id: finTx.id },
+        data: { journalEntryId: spJe.id },
       });
 
       return created;

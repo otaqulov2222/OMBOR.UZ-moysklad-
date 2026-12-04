@@ -17,16 +17,23 @@ import { ProcurementPage, PurchaseOrderDetailPage } from './pages/ProcurementPag
 import { SalesHubPage, CustomerOrderDetailPage } from './pages/SalesHubPage';
 import { CustomersListPage, CustomerDetailPage } from './pages/CustomersDetailPage';
 import {
+  CrmDashboardPage,
+  CrmLeadsPage,
+  CrmLoyaltyPage,
+  CrmPipelinePage,
+  CrmRfmPage,
+} from './pages/CrmPages';
+import {
   DocumentsPage,
   EmployeesPage,
-  FinancePage,
   GenericModulePage,
   IntegrationsPage,
-  ManufacturingPage,
   OrgSettingsPage,
   TasksPage,
   WarehousesPage,
 } from './pages/ModulePages';
+import { FinanceHubPage } from './pages/FinanceHubPage';
+import { ManufacturingHubPage } from './pages/ManufacturingHubPage';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -84,10 +91,35 @@ function ProtectedRoutes() {
         <Route path="/pos/settings" element={<PosSettingsPage />} />
         <Route path="/customers" element={<CustomersListPage />} />
         <Route path="/customers/:id" element={<CustomerDetailPage />} />
+        <Route path="/crm" element={<CrmDashboardPage />} />
+        <Route path="/crm/leads" element={<CrmLeadsPage />} />
+        <Route path="/crm/pipeline" element={<CrmPipelinePage />} />
+        <Route path="/crm/rfm" element={<CrmRfmPage />} />
+        <Route path="/crm/loyalty" element={<CrmLoyaltyPage />} />
         <Route path="/suppliers" element={<SuppliersListPage />} />
         <Route path="/suppliers/:id" element={<SupplierDetailPage />} />
-        <Route path="/finance" element={<FinancePage />} />
-        <Route path="/manufacturing" element={<ManufacturingPage />} />
+        <Route path="/finance" element={<FinanceHubPage initialTab="dashboard" />} />
+        <Route path="/finance/cash" element={<FinanceHubPage initialTab="cash" />} />
+        <Route path="/finance/bank" element={<FinanceHubPage initialTab="bank" />} />
+        <Route path="/finance/transactions" element={<FinanceHubPage initialTab="transactions" />} />
+        <Route path="/finance/receivables" element={<FinanceHubPage initialTab="receivables" />} />
+        <Route path="/finance/payables" element={<FinanceHubPage initialTab="receivables" />} />
+        <Route path="/finance/coa" element={<FinanceHubPage initialTab="coa" />} />
+        <Route path="/finance/journals" element={<FinanceHubPage initialTab="journals" />} />
+        <Route path="/finance/reports" element={<FinanceHubPage initialTab="reports" />} />
+        <Route path="/finance/currencies" element={<FinanceHubPage initialTab="currencies" />} />
+        <Route path="/finance/periods" element={<FinanceHubPage initialTab="periods" />} />
+        <Route path="/finance/settings" element={<FinanceHubPage initialTab="settings" />} />
+        <Route path="/manufacturing" element={<ManufacturingHubPage initialTab="dashboard" />} />
+        <Route path="/manufacturing/boms" element={<ManufacturingHubPage initialTab="boms" />} />
+        <Route path="/manufacturing/orders" element={<ManufacturingHubPage initialTab="orders" />} />
+        <Route path="/manufacturing/planning" element={<ManufacturingHubPage initialTab="planning" />} />
+        <Route path="/manufacturing/mrp" element={<ManufacturingHubPage initialTab="mrp" />} />
+        <Route path="/manufacturing/work-centers" element={<ManufacturingHubPage initialTab="work-centers" />} />
+        <Route path="/manufacturing/quality" element={<ManufacturingHubPage initialTab="quality" />} />
+        <Route path="/manufacturing/traceability" element={<ManufacturingHubPage initialTab="traceability" />} />
+        <Route path="/manufacturing/reports" element={<ManufacturingHubPage initialTab="reports" />} />
+        <Route path="/manufacturing/settings" element={<ManufacturingHubPage initialTab="settings" />} />
         <Route path="/ecommerce" element={<GenericModulePage title={t.nav.ecommerce} description={t.nav.ecommerce} />} />
         <Route path="/marketplace" element={<IntegrationsPage />} />
         <Route path="/documents" element={<DocumentsPage />} />

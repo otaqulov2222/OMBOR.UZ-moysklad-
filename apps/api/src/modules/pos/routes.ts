@@ -10,6 +10,16 @@ import { ConflictError, ForbiddenError, NotFoundError, UnprocessableError } from
 import { recordAudit } from '../../lib/audit.js';
 import { applyStockMovement } from '../warehouse/service.js';
 import {
+  lockCustomerForUpdate,
+  reversePosSaleLoyaltyOnReturn,
+  reversePosSaleLoyaltyOnVoid,
+} from '../crm/loyalty.service.js';
+import {
+  postJournalByCodes,
+  resolveCashOrBankCoaCode,
+  reversePostedJournalEntry,
+} from '../finance/accounting.service.js';
+import {
   assertBranchAccess,
   assertShiftCashierAccess,
   assertSufficientDrawerCash,
@@ -458,6 +468,23 @@ export async function posRoutes(app: FastifyInstance) {
         },
       });
 
+      const cashInJe = await postJournalByCodes(tx, {
+        organizationId: request.auth.organizationId,
+        branchId: shift.register.branchId,
+        description: `POS Cash-In (${shift.shiftNumber ?? shift.id}): ${body.reason}`,
+        referenceType: 'POS_CASH_IN',
+        referenceId: cm.id,
+        idempotencyKey: `je:pos-cash-in:${cm.id}`,
+        createdById: request.auth.userId,
+        lines: [
+          { code: '1010', debit: amt.toFixed(4), description: `POS Cash-In ${body.reason}` },
+          { code: '4020', credit: amt.toFixed(4), description: `POS Cash-In ${body.reason}` },
+        ],
+      });
+      if (finTxId) {
+        await tx.financialTransaction.update({ where: { id: finTxId }, data: { journalEntryId: cashInJe.id } });
+      }
+
       await tx.posShift.update({
         where: { id: shift.id },
         data: { cashIns: { increment: amt.toFixed(4) } },
@@ -556,6 +583,24 @@ export async function posRoutes(app: FastifyInstance) {
           createdById: request.auth.userId,
         },
       });
+
+      const debitCode = body.type === 'COLLECTION' ? '1020' : '5110';
+      const cashOutJe = await postJournalByCodes(tx, {
+        organizationId: request.auth.organizationId,
+        branchId: shift.register.branchId,
+        description: `POS ${body.type} (${shift.shiftNumber ?? shift.id}): ${body.reason}`,
+        referenceType: 'POS_CASH_OUT',
+        referenceId: cm.id,
+        idempotencyKey: `je:pos-cash-out:${cm.id}`,
+        createdById: request.auth.userId,
+        lines: [
+          { code: debitCode, debit: amt.toFixed(4), description: `POS ${body.type} ${body.reason}` },
+          { code: '1010', credit: amt.toFixed(4), description: `POS ${body.type} ${body.reason}` },
+        ],
+      });
+      if (finTxId) {
+        await tx.financialTransaction.update({ where: { id: finTxId }, data: { journalEntryId: cashOutJe.id } });
+      }
 
       await tx.posShift.update({
         where: { id: shift.id },
@@ -791,6 +836,10 @@ export async function posRoutes(app: FastifyInstance) {
         throw new UnprocessableError('SALE_ALREADY_RETURNED', 'Cannot void a sale with returns');
       }
 
+      if (sale.customerId) {
+        await lockCustomerForUpdate(tx, request.auth.organizationId, sale.customerId);
+      }
+
       // Global Lock Order #3: Restore stock (sorted by productId)
       const sortedItems = [...sale.items].sort((a, b) => a.productId.localeCompare(b.productId));
       for (let i = 0; i < sortedItems.length; i++) {
@@ -881,6 +930,18 @@ export async function posRoutes(app: FastifyInstance) {
         await tx.posPayment.update({ where: { id: p.id }, data: { status: 'REVERSED' } });
       }
 
+      const saleJe = await tx.journalEntry.findFirst({
+        where: {
+          organizationId: request.auth.organizationId,
+          referenceType: 'POS_SALE',
+          referenceId: sale.id,
+          status: 'POSTED',
+        },
+      });
+      if (saleJe) {
+        await reversePostedJournalEntry(tx, request.auth, saleJe.id, `Void ${sale.receiptNumber}: ${body.reason}`);
+      }
+
       if (sale.customerId) {
         await tx.customer.update({
           where: { id: sale.customerId },
@@ -888,6 +949,14 @@ export async function posRoutes(app: FastifyInstance) {
             totalSpent: { decrement: sale.totalAmount },
             ordersCount: { decrement: 1 },
           },
+        });
+        await reversePosSaleLoyaltyOnVoid(tx, {
+          organizationId: request.auth.organizationId,
+          branchId: sale.register.branchId,
+          customerId: sale.customerId,
+          saleId: sale.id,
+          receiptNumber: sale.receiptNumber,
+          userId: request.auth.userId,
         });
       }
 
@@ -958,7 +1027,7 @@ export async function posRoutes(app: FastifyInstance) {
         idempotencyKey: z.string().min(8).max(120).optional(),
         reason: z.string().min(2).max(300),
         disposition: z.enum(['RESTOCK', 'WRITE_OFF']).default('RESTOCK'),
-        refundMethod: z.enum(['CASH', 'CARD', 'QR', 'PAYME', 'CLICK', 'UZUM', 'BANK']).default('CASH'),
+        refundMethod: z.enum(['CASH', 'CARD', 'QR', 'PAYME', 'CLICK', 'UZUM', 'LOYALTY', 'BANK']).default('CASH'),
         overrideMethod: z.boolean().default(false),
         items: z
           .array(
@@ -1013,6 +1082,10 @@ export async function posRoutes(app: FastifyInstance) {
 
       if (sale.status === 'VOIDED') {
         throw new UnprocessableError('SALE_ALREADY_VOIDED', 'Cannot return a voided sale');
+      }
+
+      if (sale.customerId) {
+        await lockCustomerForUpdate(tx, request.auth.organizationId, sale.customerId);
       }
 
       // Check refund method against original payment methods unless explicitly authorized with POS_REFUND
@@ -1134,6 +1207,7 @@ export async function posRoutes(app: FastifyInstance) {
         include: { items: true },
       });
 
+      let returnCogs = d(0);
       for (let i = 0; i < sortedReturnStock.length; i++) {
         const ri = sortedReturnStock[i];
         const prod = await tx.product.findUnique({
@@ -1142,6 +1216,7 @@ export async function posRoutes(app: FastifyInstance) {
         });
         if (!prod?.trackInventory) continue;
         if (body.disposition === 'RESTOCK') {
+          returnCogs = returnCogs.plus(d(ri.quantity).times(d(prod.purchasePrice.toString())));
           await applyStockMovement(tx, {
             organizationId: request.auth.organizationId,
             warehouseId: sale.register.warehouseId,
@@ -1221,6 +1296,51 @@ export async function posRoutes(app: FastifyInstance) {
         }
       }
 
+      if (totalRefund.greaterThan(0)) {
+        const retJeLines: Array<{ code: string; debit?: string; credit?: string; description?: string }> = [];
+        const saleTax = d(sale.taxAmount.toString());
+        const saleTot = d(sale.totalAmount.toString());
+        const propTax =
+          saleTax.greaterThan(0) && saleTot.greaterThan(0)
+            ? d(totalRefund.times(saleTax).div(saleTot).toFixed(4))
+            : d(0);
+        const effTax = propTax.greaterThan(0) && propTax.lessThanOrEqualTo(totalRefund) ? propTax : d(0);
+        const effRev = d(totalRefund.toFixed(4)).minus(effTax);
+        if (effRev.greaterThan(0)) {
+          retJeLines.push({ code: '4010', debit: effRev.toFixed(4), description: `POS Return revenue ${returnNumber}` });
+        }
+        if (effTax.greaterThan(0)) {
+          retJeLines.push({ code: '2210', debit: effTax.toFixed(4), description: `POS Return VAT ${returnNumber}` });
+        }
+        const creditCoa =
+          body.refundMethod === 'LOYALTY'
+            ? '2310'
+            : account
+              ? await resolveCashOrBankCoaCode(tx, request.auth.organizationId, account.id)
+              : '1010';
+        retJeLines.push({ code: creditCoa, credit: totalRefund.toFixed(4), description: `POS Return refund ${returnNumber}` });
+
+        const roundedRetCogs = d(returnCogs.toFixed(4));
+        if (roundedRetCogs.greaterThan(0)) {
+          retJeLines.push({ code: '1310', debit: roundedRetCogs.toFixed(4), description: `POS Return restock ${returnNumber}` });
+          retJeLines.push({ code: '5010', credit: roundedRetCogs.toFixed(4), description: `POS Return COGS reversal ${returnNumber}` });
+        }
+
+        const retJe = await postJournalByCodes(tx, {
+          organizationId: request.auth.organizationId,
+          branchId: sale.register.branchId,
+          description: `POS Return ${returnNumber} (${sale.receiptNumber})`,
+          referenceType: 'POS_RETURN',
+          referenceId: createdReturn.id,
+          idempotencyKey: `je:pos-ret:${createdReturn.id}`,
+          createdById: request.auth.userId,
+          lines: retJeLines,
+        });
+        if (finTxId) {
+          await tx.financialTransaction.update({ where: { id: finTxId }, data: { journalEntryId: retJe.id } });
+        }
+      }
+
       const updatedItems = await tx.posSaleItem.findMany({ where: { posSaleId: sale.id } });
       const allReturned = updatedItems.every((it) =>
         d(it.returnedQty.toString()).greaterThanOrEqualTo(d(it.quantity.toString()))
@@ -1238,6 +1358,19 @@ export async function posRoutes(app: FastifyInstance) {
         await tx.customer.update({
           where: { id: sale.customerId },
           data: { totalSpent: { decrement: totalRefund.toFixed(4) } },
+        });
+        await reversePosSaleLoyaltyOnReturn(tx, {
+          organizationId: request.auth.organizationId,
+          branchId: sale.register.branchId,
+          customerId: sale.customerId,
+          saleId: sale.id,
+          returnId: createdReturn.id,
+          returnNumber,
+          saleTotal: sale.totalAmount.toString(),
+          refundAmount: totalRefund.toFixed(4),
+          isFullReturn: allReturned,
+          refundMethod: body.refundMethod,
+          userId: request.auth.userId,
         });
       }
 

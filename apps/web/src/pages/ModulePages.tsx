@@ -6,6 +6,7 @@ import { formatCurrency, localizeRoleName, localizeStatus, localizeSystemName, P
 import { apiRequest } from '../lib/api';
 import { apiErrorMessage, resolveMessage, type ReactiveMessage } from '../lib/localizedMessage';
 import { useAuth } from '../context/AuthContext';
+import { CrmNavBar } from '../components/CrmNavBar';
 import { Badge, Button, Card, EmptyState, Input, Modal, PageHeader } from '../components/ui';
 
 export function WarehousesPage() {
@@ -587,26 +588,99 @@ export function IntegrationsPage() {
 }
 
 export function TasksPage() {
-  const { t, locale } = useAuth();
+  const { t, locale, hasPermission } = useAuth();
   const qc = useQueryClient();
   const numLocale = locale === 'ru' ? 'ru-RU' : 'uz-UZ';
+  const canWrite = hasPermission(PERMISSIONS.CRM_WRITE);
+  const canDelete = hasPermission(PERMISSIONS.CRM_DELETE);
+
+  const [tab, setTab] = useState<'tasks' | 'interactions'>('tasks');
+  const [statusFilter, setStatusFilter] = useState('');
+  const [overdueOnly, setOverdueOnly] = useState(false);
+
   const [open, setOpen] = useState(false);
   const [title, setTitle] = useState('');
+  const [type, setType] = useState<'TASK' | 'CALL' | 'MEETING' | 'REMINDER' | 'FOLLOW_UP'>('TASK');
   const [priority, setPriority] = useState<'LOW' | 'MEDIUM' | 'HIGH' | 'URGENT'>('MEDIUM');
+  const [dueDate, setDueDate] = useState('');
+  const [customerId, setCustomerId] = useState('');
+
+  const [intOpen, setIntOpen] = useState(false);
+  const [intCustomerId, setIntCustomerId] = useState('');
+  const [intChannel, setIntChannel] = useState<'CALL' | 'MEETING' | 'NOTE' | 'EMAIL' | 'SMS' | 'TELEGRAM'>('CALL');
+  const [intSummary, setIntSummary] = useState('');
 
   const { data: tasks = [] } = useQuery({
-    queryKey: ['tasks'],
+    queryKey: ['tasks', statusFilter, overdueOnly],
+    queryFn: () => {
+      const p = new URLSearchParams();
+      if (statusFilter) p.set('status', statusFilter);
+      if (overdueOnly) p.set('overdue', 'true');
+      return apiRequest<
+        Array<{ id: string; title: string; type: string; status: string; priority: string; dueDate?: string; customerId?: string; createdAt: string }>
+      >(`/tasks?${p.toString()}`);
+    },
+  });
+
+  const { data: interactions = [] } = useQuery({
+    queryKey: ['crm-interactions'],
     queryFn: () =>
-      apiRequest<Array<{ id: string; title: string; status: string; priority: string; createdAt: string }>>('/tasks'),
+      apiRequest<
+        Array<{ id: string; channel: string; direction: string; summary: string; occurredAt: string; customer?: { id: string; name: string } | null }>
+      >('/crm/interactions'),
+  });
+
+  const { data: customers = [] } = useQuery({
+    queryKey: ['customers'],
+    queryFn: () => apiRequest<Array<{ id: string; name: string }>>('/customers'),
   });
 
   const createTask = useMutation({
     mutationFn: () =>
-      apiRequest('/tasks', { method: 'POST', body: JSON.stringify({ title: title.trim(), priority }) }),
+      apiRequest('/tasks', {
+        method: 'POST',
+        body: JSON.stringify({
+          title: title.trim(),
+          type,
+          priority,
+          dueDate: dueDate ? new Date(dueDate).toISOString() : undefined,
+          customerId: customerId || undefined,
+        }),
+      }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['tasks'] });
       setOpen(false);
       setTitle('');
+      setDueDate('');
+      setCustomerId('');
+    },
+  });
+
+  const updateStatus = useMutation({
+    mutationFn: ({ id, status }: { id: string; status: string }) =>
+      apiRequest(`/tasks/${id}`, { method: 'PATCH', body: JSON.stringify({ status }) }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['tasks'] }),
+  });
+
+  const deleteTask = useMutation({
+    mutationFn: (id: string) => apiRequest(`/tasks/${id}`, { method: 'DELETE' }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['tasks'] }),
+  });
+
+  const createInteraction = useMutation({
+    mutationFn: () =>
+      apiRequest('/crm/interactions', {
+        method: 'POST',
+        body: JSON.stringify({
+          customerId: intCustomerId || undefined,
+          channel: intChannel,
+          summary: intSummary.trim(),
+        }),
+      }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['crm-interactions'] });
+      setIntOpen(false);
+      setIntSummary('');
     },
   });
 
@@ -614,57 +688,201 @@ export function TasksPage() {
     <div className="space-y-5">
       <PageHeader
         title={t.tasks.title}
-        breadcrumbs={[t.common.appName, t.nav.tasks]}
+        breadcrumbs={[t.common.appName, t.crm.hubTitle, t.nav.tasks]}
         actions={
-          <Button size="sm" onClick={() => setOpen(true)}>
-            <Plus className="w-4 h-4" /> {t.tasks.newTask}
-          </Button>
+          canWrite ? (
+            <div className="flex flex-wrap gap-2">
+              <Button size="sm" variant="secondary" onClick={() => setIntOpen(true)}>
+                <Plus className="w-4 h-4" /> {t.crm.logInteraction}
+              </Button>
+              <Button size="sm" onClick={() => setOpen(true)}>
+                <Plus className="w-4 h-4" /> {t.tasks.newTask}
+              </Button>
+            </div>
+          ) : undefined
         }
       />
-      <Card className="p-4">
-        {tasks.length === 0 ? (
-          <EmptyState title={t.common.noData} description={t.tasks.emptyDesc} action={<Button onClick={() => setOpen(true)}>{t.tasks.newTask}</Button>} />
-        ) : (
-          <table className="w-full text-left text-xs">
-            <thead>
-              <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
-                <th className="py-2 px-3">{t.tasks.taskTitle}</th>
-                <th className="py-2 px-3">{t.tasks.priority}</th>
-                <th className="py-2 px-3">{t.common.status}</th>
-                <th className="py-2 px-3">{t.common.date}</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-              {tasks.map((tk) => (
-                <tr key={tk.id}>
-                  <td className="py-2 px-3 font-medium">{tk.title}</td>
-                  <td className="py-2 px-3"><Badge color={tk.priority === 'URGENT' || tk.priority === 'HIGH' ? 'rose' : 'slate'}>{localizeStatus(tk.priority, locale)}</Badge></td>
-                  <td className="py-2 px-3"><Badge color="indigo">{localizeStatus(tk.status, locale)}</Badge></td>
-                  <td className="py-2 px-3 text-slate-500">{new Date(tk.createdAt).toLocaleDateString(numLocale)}</td>
-                </tr>
+      <CrmNavBar />
+
+      <div className="flex flex-wrap gap-2 items-center justify-between">
+        <div className="flex gap-2">
+          <Button size="sm" variant={tab === 'tasks' ? 'primary' : 'secondary'} onClick={() => setTab('tasks')}>
+            {t.crm.tasksTab} ({tasks.length})
+          </Button>
+          <Button size="sm" variant={tab === 'interactions' ? 'primary' : 'secondary'} onClick={() => setTab('interactions')}>
+            {t.crm.interactionsTab} ({interactions.length})
+          </Button>
+        </div>
+        {tab === 'tasks' && (
+          <div className="flex flex-wrap gap-2 items-center">
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              className="px-2.5 py-1 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+            >
+              <option value="">{t.crm.allStatuses}</option>
+              {(['TODO', 'IN_PROGRESS', 'DONE'] as const).map((s) => (
+                <option key={s} value={s}>{localizeStatus(s, locale)}</option>
               ))}
-            </tbody>
-          </table>
+            </select>
+            <label className="inline-flex items-center gap-1.5 text-xs cursor-pointer">
+              <input type="checkbox" checked={overdueOnly} onChange={(e) => setOverdueOnly(e.target.checked)} />
+              <span>{t.crm.overdueOnly}</span>
+            </label>
+          </div>
         )}
-      </Card>
+      </div>
+
+      {tab === 'tasks' ? (
+        <Card className="p-4 overflow-x-auto">
+          {tasks.length === 0 ? (
+            <EmptyState
+              title={t.common.noData}
+              description={t.tasks.emptyDesc}
+              action={canWrite ? <Button onClick={() => setOpen(true)}>{t.tasks.newTask}</Button> : undefined}
+            />
+          ) : (
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
+                  <th className="py-2 px-3">{t.tasks.taskTitle}</th>
+                  <th className="py-2 px-3">{t.finance.type}</th>
+                  <th className="py-2 px-3">{t.tasks.priority}</th>
+                  <th className="py-2 px-3">{t.common.status}</th>
+                  <th className="py-2 px-3">{t.tasks.dueDate}</th>
+                  <th className="py-2 px-3 text-right">{t.common.actions}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {tasks.map((tk) => (
+                  <tr key={tk.id}>
+                    <td className="py-2 px-3 font-medium">{tk.title}</td>
+                    <td className="py-2 px-3"><Badge>{localizeStatus(tk.type || 'TASK', locale)}</Badge></td>
+                    <td className="py-2 px-3"><Badge color={tk.priority === 'URGENT' || tk.priority === 'HIGH' ? 'rose' : 'slate'}>{localizeStatus(tk.priority, locale)}</Badge></td>
+                    <td className="py-2 px-3"><Badge color={tk.status === 'DONE' ? 'emerald' : 'indigo'}>{localizeStatus(tk.status, locale)}</Badge></td>
+                    <td className="py-2 px-3 text-slate-500">{tk.dueDate ? new Date(tk.dueDate).toLocaleDateString(numLocale) : new Date(tk.createdAt).toLocaleDateString(numLocale)}</td>
+                    <td className="py-2 px-3 text-right">
+                      <div className="inline-flex gap-1">
+                        {canWrite && tk.status !== 'DONE' && (
+                          <Button size="sm" variant="secondary" onClick={() => updateStatus.mutate({ id: tk.id, status: 'DONE' })}>
+                            {localizeStatus('DONE', locale)}
+                          </Button>
+                        )}
+                        {canDelete && (
+                          <Button size="sm" variant="ghost" onClick={() => deleteTask.mutate(tk.id)}>
+                            ×
+                          </Button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </Card>
+      ) : (
+        <Card className="p-4 space-y-2 text-xs">
+          <div className="p-2 rounded bg-amber-50 dark:bg-amber-950/30 text-[11px] text-amber-700 dark:text-amber-300">
+            {t.crm.providerNotConfiguredNotice}
+          </div>
+          {interactions.length === 0 ? (
+            <EmptyState title={t.common.noData} description={t.crm.interactionsTab} />
+          ) : (
+            interactions.map((i) => (
+              <div key={i.id} className="py-2 border-b border-slate-100 dark:border-slate-800 flex justify-between gap-2">
+                <div>
+                  <Badge color="indigo">{localizeStatus(i.channel, locale)}</Badge>{' '}
+                  {i.customer && <span className="font-semibold text-indigo-600">{i.customer.name} — </span>}
+                  <span>{i.summary}</span>
+                </div>
+                <span className="text-slate-400 whitespace-nowrap">{new Date(i.occurredAt).toLocaleString(numLocale)}</span>
+              </div>
+            ))
+          )}
+        </Card>
+      )}
+
       <Modal open={open} onClose={() => setOpen(false)} title={t.tasks.newTask}>
         <form onSubmit={(e) => { e.preventDefault(); createTask.mutate(); }} className="space-y-3">
           <Input label={t.tasks.taskTitle} value={title} onChange={(e) => setTitle(e.target.value)} required />
-          <div className="space-y-1">
-            <label className="text-xs font-medium">{t.tasks.priority}</label>
-            <select
-              value={priority}
-              onChange={(e) => setPriority(e.target.value as 'LOW' | 'MEDIUM' | 'HIGH' | 'URGENT')}
-              className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm"
-            >
-              {(['LOW', 'MEDIUM', 'HIGH', 'URGENT'] as const).map((p) => (
-                <option key={p} value={p}>{localizeStatus(p, locale)}</option>
-              ))}
-            </select>
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-1">
+              <label className="text-xs font-medium">{t.finance.type}</label>
+              <select
+                value={type}
+                onChange={(e) => setType(e.target.value as typeof type)}
+                className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm"
+              >
+                {(['TASK', 'CALL', 'MEETING', 'REMINDER', 'FOLLOW_UP'] as const).map((tp) => (
+                  <option key={tp} value={tp}>{localizeStatus(tp, locale)}</option>
+                ))}
+              </select>
+            </div>
+            <div className="space-y-1">
+              <label className="text-xs font-medium">{t.tasks.priority}</label>
+              <select
+                value={priority}
+                onChange={(e) => setPriority(e.target.value as 'LOW' | 'MEDIUM' | 'HIGH' | 'URGENT')}
+                className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm"
+              >
+                {(['LOW', 'MEDIUM', 'HIGH', 'URGENT'] as const).map((p) => (
+                  <option key={p} value={p}>{localizeStatus(p, locale)}</option>
+                ))}
+              </select>
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <Input label={t.tasks.dueDate} type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} />
+            <div className="space-y-1">
+              <label className="text-xs font-medium">{t.crm.customersTab}</label>
+              <select
+                value={customerId}
+                onChange={(e) => setCustomerId(e.target.value)}
+                className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm"
+              >
+                <option value="">{t.pos.walkInCustomer}</option>
+                {customers.map((c) => (
+                  <option key={c.id} value={c.id}>{c.name}</option>
+                ))}
+              </select>
+            </div>
           </div>
           <div className="flex justify-end gap-2">
             <Button type="button" variant="secondary" onClick={() => setOpen(false)}>{t.common.cancel}</Button>
             <Button type="submit" disabled={createTask.isPending}>{t.common.create}</Button>
+          </div>
+        </form>
+      </Modal>
+
+      <Modal open={intOpen} onClose={() => setIntOpen(false)} title={t.crm.logInteraction}>
+        <form onSubmit={(e) => { e.preventDefault(); createInteraction.mutate(); }} className="space-y-3">
+          <div className="space-y-1">
+            <label className="text-xs font-medium">{t.crm.customersTab}</label>
+            <select
+              value={intCustomerId}
+              onChange={(e) => setIntCustomerId(e.target.value)}
+              className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm"
+            >
+              <option value="">{t.pos.walkInCustomer}</option>
+              {customers.map((c) => (
+                <option key={c.id} value={c.id}>{c.name}</option>
+              ))}
+            </select>
+          </div>
+          <select
+            value={intChannel}
+            onChange={(e) => setIntChannel(e.target.value as typeof intChannel)}
+            className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm"
+          >
+            {(['CALL', 'MEETING', 'NOTE', 'EMAIL', 'SMS', 'TELEGRAM'] as const).map((ch) => (
+              <option key={ch} value={ch}>{localizeStatus(ch, locale)}</option>
+            ))}
+          </select>
+          <Input label={t.crm.summary} value={intSummary} onChange={(e) => setIntSummary(e.target.value)} required />
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="secondary" onClick={() => setIntOpen(false)}>{t.common.cancel}</Button>
+            <Button type="submit">{t.common.save}</Button>
           </div>
         </form>
       </Modal>

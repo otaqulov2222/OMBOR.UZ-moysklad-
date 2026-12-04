@@ -8,105 +8,11 @@ import { nextDocumentNumber } from '../../lib/docSequence.js';
 import { NotFoundError, UnprocessableError } from '../../lib/errors.js';
 import { recordAudit } from '../../lib/audit.js';
 import { applyStockMovement, reserveStock } from '../warehouse/service.js';
+import { processCustomerPaymentLoyaltyEarn } from '../crm/loyalty.service.js';
+import { postJournalByCodes, resolveCashOrBankCoaCode } from '../finance/accounting.service.js';
 
 export async function salesRoutes(app: FastifyInstance) {
-  // ============================================================================
-  // CUSTOMERS
-  // ============================================================================
-  app.get('/customers', { preHandler: [authenticate, requirePermission(PERMISSIONS.CRM_READ)] }, async (request) => {
-    const query = z.object({ search: z.string().optional(), archived: z.enum(['true', 'false']).default('false') }).parse(request.query);
-    const customers = await prisma.customer.findMany({
-      where: {
-        organizationId: request.auth.organizationId,
-        isArchived: query.archived === 'true',
-        ...(query.search
-          ? {
-              OR: [
-                { name: { contains: query.search, mode: 'insensitive' } },
-                { phone: { contains: query.search, mode: 'insensitive' } },
-                { inn: { contains: query.search, mode: 'insensitive' } },
-              ],
-            }
-          : {}),
-      },
-      orderBy: { createdAt: 'desc' },
-    });
-    return { success: true, data: customers };
-  });
-
-  app.get('/customers/:id', { preHandler: [authenticate, requirePermission(PERMISSIONS.CRM_READ)] }, async (request) => {
-    const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
-    const customer = await prisma.customer.findFirst({
-      where: { id, organizationId: request.auth.organizationId },
-      include: {
-        quotations: { orderBy: { createdAt: 'desc' }, take: 20 },
-        orders: { orderBy: { createdAt: 'desc' }, take: 30 },
-        shipments: { orderBy: { createdAt: 'desc' }, take: 20 },
-        invoices: { orderBy: { createdAt: 'desc' }, take: 30 },
-        payments: { orderBy: { createdAt: 'desc' }, take: 30 },
-        returns: { orderBy: { createdAt: 'desc' }, take: 20 },
-      },
-    });
-    if (!customer) throw new NotFoundError('Customer');
-    return { success: true, data: customer };
-  });
-
-  app.post('/customers', { preHandler: [authenticate, requirePermission(PERMISSIONS.CRM_WRITE)] }, async (request, reply) => {
-    const body = z
-      .object({
-        type: z.enum(['INDIVIDUAL', 'COMPANY']).default('INDIVIDUAL'),
-        name: z.string().min(1),
-        legalName: z.string().optional(),
-        phone: z.string().optional(),
-        email: z.string().email().optional().or(z.literal('')),
-        inn: z.string().optional(),
-        address: z.string().optional(),
-        groupName: z.string().optional(),
-        priceListId: z.string().uuid().optional().nullable(),
-        creditLimit: z.union([z.number().min(0), z.string()]).optional().nullable(),
-        paymentTerms: z.string().optional(),
-        notes: z.string().optional(),
-      })
-      .parse(request.body);
-
-    const customer = await prisma.customer.create({
-      data: {
-        organizationId: request.auth.organizationId,
-        ...body,
-        creditLimit: body.creditLimit !== undefined && body.creditLimit !== null ? String(body.creditLimit) : null,
-      },
-    });
-    return reply.status(201).send({ success: true, data: customer });
-  });
-
-  app.patch('/customers/:id', { preHandler: [authenticate, requirePermission(PERMISSIONS.CRM_WRITE)] }, async (request) => {
-    const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
-    const body = z
-      .object({
-        name: z.string().min(1).optional(),
-        legalName: z.string().optional(),
-        phone: z.string().optional(),
-        email: z.string().optional(),
-        inn: z.string().optional(),
-        address: z.string().optional(),
-        paymentTerms: z.string().optional(),
-        creditLimit: z.union([z.number().min(0), z.string()]).optional().nullable(),
-        isArchived: z.boolean().optional(),
-      })
-      .parse(request.body);
-
-    const existing = await prisma.customer.findFirst({ where: { id, organizationId: request.auth.organizationId } });
-    if (!existing) throw new NotFoundError('Customer');
-
-    const updated = await prisma.customer.update({
-      where: { id },
-      data: {
-        ...body,
-        ...(body.creditLimit !== undefined ? { creditLimit: body.creditLimit !== null ? String(body.creditLimit) : null } : {}),
-      },
-    });
-    return { success: true, data: updated };
-  });
+  // Customers & CRM endpoints are served by modules/crm/routes.ts
 
   // ============================================================================
   // QUOTATIONS / OFFERS
@@ -694,6 +600,27 @@ export async function salesRoutes(app: FastifyInstance) {
         });
       }
 
+      const invTotal = d(created.totalAmount.toString());
+      const invTax = d(created.taxAmount.toString());
+      const invNet = invTotal.minus(invTax);
+      const invLines: Array<{ code: string; debit?: string; credit?: string; description?: string }> = [
+        { code: '1210', debit: invTotal.toFixed(4), description: `Sales Invoice ${invoiceNumber}` },
+        { code: '4010', credit: (invNet.greaterThan(0) ? invNet : invTotal).toFixed(4), description: `Sales Invoice ${invoiceNumber}` },
+      ];
+      if (invTax.greaterThan(0) && invNet.greaterThan(0)) {
+        invLines.push({ code: '2210', credit: invTax.toFixed(4), description: `Output VAT ${invoiceNumber}` });
+      }
+      await postJournalByCodes(tx, {
+        organizationId: request.auth.organizationId,
+        description: `Sales Invoice ${invoiceNumber}`,
+        currency: created.currency,
+        referenceType: 'SALES_INVOICE',
+        referenceId: created.id,
+        idempotencyKey: `je:sinv:${created.id}`,
+        createdById: request.auth.userId,
+        lines: invLines,
+      });
+
       return created;
     });
 
@@ -824,7 +751,36 @@ export async function salesRoutes(app: FastifyInstance) {
         data: {
           debtBalance: { decrement: amt.toFixed(4) },
           totalSpent: { increment: amt.toFixed(4) },
+          lastPurchaseAt: new Date(),
         },
+      });
+      await processCustomerPaymentLoyaltyEarn(tx, {
+        organizationId: request.auth.organizationId,
+        customerId: body.customerId,
+        paymentId: created.id,
+        paymentNumber,
+        amount: amt.toFixed(4),
+        userId: request.auth.userId,
+      });
+
+      const payCoaCode = await resolveCashOrBankCoaCode(tx, request.auth.organizationId, account.id);
+      const payJe = await postJournalByCodes(tx, {
+        organizationId: request.auth.organizationId,
+        branchId: account.branchId,
+        description: `Customer payment ${paymentNumber}`,
+        currency: account.currency,
+        referenceType: 'CUSTOMER_PAYMENT',
+        referenceId: created.id,
+        idempotencyKey: `je:cpay:${created.id}`,
+        createdById: request.auth.userId,
+        lines: [
+          { code: payCoaCode, debit: amt.toFixed(4), description: `Customer payment ${paymentNumber}` },
+          { code: '1210', credit: amt.toFixed(4), description: `Customer payment ${paymentNumber}` },
+        ],
+      });
+      await tx.financialTransaction.update({
+        where: { id: finTx.id },
+        data: { journalEntryId: payJe.id },
       });
 
       return created;
@@ -928,10 +884,14 @@ export async function salesRoutes(app: FastifyInstance) {
         throw new UnprocessableError('INVALID_TRANSITION', `Return is already ${ret.status}`);
       }
 
+      let retCogs = d(0);
       if (ret.disposition === 'RESTOCK') {
         for (let i = 0; i < ret.items.length; i++) {
           const item = ret.items[i];
           const prod = await tx.product.findUnique({ where: { id: item.productId }, select: { purchasePrice: true } });
+          if (prod?.purchasePrice) {
+            retCogs = retCogs.plus(d(item.quantity.toString()).times(d(prod.purchasePrice.toString())));
+          }
           await applyStockMovement(tx, {
             organizationId: request.auth.organizationId,
             warehouseId: ret.warehouseId,
@@ -951,6 +911,29 @@ export async function salesRoutes(app: FastifyInstance) {
         await tx.customer.update({
           where: { id: ret.customerId },
           data: { debtBalance: { decrement: ret.totalAmount } },
+        });
+      }
+
+      const retAmt = d(ret.totalAmount.toString());
+      const retJeLines: Array<{ code: string; debit?: string; credit?: string; description?: string }> = [];
+      if (retAmt.greaterThan(0)) {
+        retJeLines.push({ code: '4010', debit: retAmt.toFixed(4), description: `Customer return ${ret.returnNumber}` });
+        retJeLines.push({ code: '1210', credit: retAmt.toFixed(4), description: `Customer return ${ret.returnNumber}` });
+      }
+      const roundedRetCogs = d(retCogs.toFixed(4));
+      if (roundedRetCogs.greaterThan(0)) {
+        retJeLines.push({ code: '1310', debit: roundedRetCogs.toFixed(4), description: `Return restock ${ret.returnNumber}` });
+        retJeLines.push({ code: '5010', credit: roundedRetCogs.toFixed(4), description: `Return COGS reversal ${ret.returnNumber}` });
+      }
+      if (retJeLines.length >= 2) {
+        await postJournalByCodes(tx, {
+          organizationId: request.auth.organizationId,
+          description: `Customer return ${ret.returnNumber}`,
+          referenceType: 'CUSTOMER_RETURN',
+          referenceId: ret.id,
+          idempotencyKey: `je:crn:${ret.id}`,
+          createdById: request.auth.userId,
+          lines: retJeLines,
         });
       }
 

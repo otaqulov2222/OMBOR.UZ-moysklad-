@@ -1,11 +1,11 @@
 {
   "chromeVersion": "158.0.8127.37",
-  "orgId": "f4baf9e2-9ccc-4bda-a375-7ba3b3bb3d41",
-  "warehouseId": "93ffcf16-71fb-4091-a201-ed6041ca6353",
-  "productId": "96a0f583-fe22-46dc-b889-8e83d2be5945",
-  "registerId": "3a37395c-dd3d-4fa8-a382-e685d79f1ba6",
-  "shiftId": "db886bd5-eb3a-451f-a7da-a58e2d1c0d3b",
-  "deviceId": "849f23f3-3304-41fe-a6a0-b1a409c273d7",
+  "orgId": "c94991c7-bd52-4d0f-958d-ef3cd0cb72cc",
+  "warehouseId": "793c54b7-f5f8-40d7-8a66-04df5a208219",
+  "productId": "e78e8d9a-af46-4a6f-8c0d-a35aaca4b51b",
+  "registerId": "c2872541-f5f3-46fc-b755-6e3f2454ba9e",
+  "shiftId": "972c4f9f-926b-4c63-9135-84c94c747dcd",
+  "deviceId": "1a2c62af-90e0-461c-b547-2e14184a1f0c",
   "preDb": {
     "sales": 0,
     "queue": 0,
@@ -17,19 +17,19 @@
     }
   },
   "fc01": {
-    "offlineReceiptText": "Chek raqami: OFF-419B70",
+    "offlineReceiptText": "Chek raqami: OFF-B27AB9",
     "idbQueueRecord": {
-      "idempotencyKey": "419b7087-27e0-44a3-9633-e0e7e07da06b",
+      "idempotencyKey": "b27ab967-ebb8-46bf-a57f-2fbb1d373bd2",
       "payload": {
-        "registerId": "3a37395c-dd3d-4fa8-a382-e685d79f1ba6",
-        "shiftId": "db886bd5-eb3a-451f-a7da-a58e2d1c0d3b",
+        "registerId": "c2872541-f5f3-46fc-b755-6e3f2454ba9e",
+        "shiftId": "972c4f9f-926b-4c63-9135-84c94c747dcd",
         "customerId": null,
-        "idempotencyKey": "419b7087-27e0-44a3-9633-e0e7e07da06b",
-        "deviceId": "849f23f3-3304-41fe-a6a0-b1a409c273d7",
+        "idempotencyKey": "b27ab967-ebb8-46bf-a57f-2fbb1d373bd2",
+        "deviceId": "1a2c62af-90e0-461c-b547-2e14184a1f0c",
         "orderDiscountPercent": 0,
         "items": [
           {
-            "productId": "96a0f583-fe22-46dc-b889-8e83d2be5945",
+            "productId": "e78e8d9a-af46-4a6f-8c0d-a35aaca4b51b",
             "quantity": 1,
             "unitPrice": "10000",
             "discountPercent": 0,
@@ -43,14 +43,14 @@
           }
         ],
         "isOffline": true,
-        "offlineCreatedAt": "2026-12-01T06:01:48.215Z"
+        "offlineCreatedAt": "2026-12-02T05:56:41.631Z"
       },
       "localTotal": "10000.00",
       "itemNames": [
         "PW Cola x1"
       ],
       "status": "PENDING_SYNC",
-      "createdAt": "2026-12-01T06:01:48.215Z"
+      "createdAt": "2026-12-02T05:56:41.632Z"
     }
   },
   "fc02": {
@@ -58,15 +58,15 @@
     "requestPayload": {
       "sales": [
         {
-          "registerId": "3a37395c-dd3d-4fa8-a382-e685d79f1ba6",
-          "shiftId": "db886bd5-eb3a-451f-a7da-a58e2d1c0d3b",
+          "registerId": "c2872541-f5f3-46fc-b755-6e3f2454ba9e",
+          "shiftId": "972c4f9f-926b-4c63-9135-84c94c747dcd",
           "customerId": null,
-          "idempotencyKey": "419b7087-27e0-44a3-9633-e0e7e07da06b",
-          "deviceId": "849f23f3-3304-41fe-a6a0-b1a409c273d7",
+          "idempotencyKey": "b27ab967-ebb8-46bf-a57f-2fbb1d373bd2",
+          "deviceId": "1a2c62af-90e0-461c-b547-2e14184a1f0c",
           "orderDiscountPercent": 0,
           "items": [
             {
-              "productId": "96a0f583-fe22-46dc-b889-8e83d2be5945",
+              "productId": "e78e8d9a-af46-4a6f-8c0d-a35aaca4b51b",
               "quantity": 1,
               "unitPrice": "10000",
               "discountPercent": 0,
@@ -80,7 +80,7 @@
             }
           ],
           "isOffline": true,
-          "offlineCreatedAt": "2026-12-01T06:01:48.215Z"
+          "offlineCreatedAt": "2026-12-02T05:56:41.631Z"
         }
       ]
     },
@@ -89,29 +89,29 @@
       "failedCount": 0,
       "results": [
         {
-          "idempotencyKey": "419b7087-27e0-44a3-9633-e0e7e07da06b",
+          "idempotencyKey": "b27ab967-ebb8-46bf-a57f-2fbb1d373bd2",
           "status": "SYNCED",
-          "saleId": "f1546a23-2615-4204-a6e6-d8c7f1f6482d",
+          "saleId": "467859fb-548e-4bb6-ae11-16088f194f45",
           "receiptNumber": "CHK-000001"
         }
       ]
     },
     "replayStatus": 200,
     "replayResult": {
-      "idempotencyKey": "419b7087-27e0-44a3-9633-e0e7e07da06b",
+      "idempotencyKey": "b27ab967-ebb8-46bf-a57f-2fbb1d373bd2",
       "status": "SYNCED",
-      "saleId": "f1546a23-2615-4204-a6e6-d8c7f1f6482d",
+      "saleId": "467859fb-548e-4bb6-ae11-16088f194f45",
       "receiptNumber": "CHK-000001"
     }
   },
   "fc03": {
-    "rec2IdempotencyKey": "c897227b-bf76-44d8-b4f6-5ac2ec013da7",
+    "rec2IdempotencyKey": "99b14faa-b9eb-46eb-8773-36ccbede6059",
     "response": {
       "syncedCount": 0,
       "failedCount": 1,
       "results": [
         {
-          "idempotencyKey": "c897227b-bf76-44d8-b4f6-5ac2ec013da7",
+          "idempotencyKey": "99b14faa-b9eb-46eb-8773-36ccbede6059",
           "status": "FAILED",
           "error": "Original shift is closed and no open shift is active on this register"
         }
@@ -119,17 +119,17 @@
     },
     "idbAfter": [
       {
-        "idempotencyKey": "c897227b-bf76-44d8-b4f6-5ac2ec013da7",
+        "idempotencyKey": "99b14faa-b9eb-46eb-8773-36ccbede6059",
         "payload": {
-          "registerId": "3a37395c-dd3d-4fa8-a382-e685d79f1ba6",
-          "shiftId": "db886bd5-eb3a-451f-a7da-a58e2d1c0d3b",
+          "registerId": "c2872541-f5f3-46fc-b755-6e3f2454ba9e",
+          "shiftId": "972c4f9f-926b-4c63-9135-84c94c747dcd",
           "customerId": null,
-          "idempotencyKey": "c897227b-bf76-44d8-b4f6-5ac2ec013da7",
-          "deviceId": "849f23f3-3304-41fe-a6a0-b1a409c273d7",
+          "idempotencyKey": "99b14faa-b9eb-46eb-8773-36ccbede6059",
+          "deviceId": "1a2c62af-90e0-461c-b547-2e14184a1f0c",
           "orderDiscountPercent": 0,
           "items": [
             {
-              "productId": "96a0f583-fe22-46dc-b889-8e83d2be5945",
+              "productId": "e78e8d9a-af46-4a6f-8c0d-a35aaca4b51b",
               "quantity": 1,
               "unitPrice": "10000",
               "discountPercent": 0,
@@ -143,14 +143,14 @@
             }
           ],
           "isOffline": true,
-          "offlineCreatedAt": "2026-12-01T06:01:49.996Z"
+          "offlineCreatedAt": "2026-12-02T05:56:43.544Z"
         },
         "localTotal": "10000.00",
         "itemNames": [
           "PW Cola x1"
         ],
         "status": "SYNC_FAILED",
-        "createdAt": "2026-12-01T06:01:49.996Z",
+        "createdAt": "2026-12-02T05:56:43.544Z",
         "lastError": "Original shift is closed and no open shift is active on this register"
       }
     ]
@@ -158,32 +158,32 @@
   "postDb": {
     "postSales": [
       {
-        "id": "f1546a23-2615-4204-a6e6-d8c7f1f6482d",
+        "id": "467859fb-548e-4bb6-ae11-16088f194f45",
         "receiptNumber": "CHK-000001",
         "isOffline": true,
-        "deviceId": "849f23f3-3304-41fe-a6a0-b1a409c273d7",
-        "idempotencyKey": "419b7087-27e0-44a3-9633-e0e7e07da06b",
+        "deviceId": "1a2c62af-90e0-461c-b547-2e14184a1f0c",
+        "idempotencyKey": "b27ab967-ebb8-46bf-a57f-2fbb1d373bd2",
         "status": "COMPLETED",
         "total": "10000.0000"
       }
     ],
     "postQueue": [
       {
-        "idempotencyKey": "419b7087-27e0-44a3-9633-e0e7e07da06b",
-        "deviceId": "849f23f3-3304-41fe-a6a0-b1a409c273d7",
+        "idempotencyKey": "b27ab967-ebb8-46bf-a57f-2fbb1d373bd2",
+        "deviceId": "1a2c62af-90e0-461c-b547-2e14184a1f0c",
         "status": "SYNCED",
         "lastError": null
       },
       {
-        "idempotencyKey": "c897227b-bf76-44d8-b4f6-5ac2ec013da7",
-        "deviceId": "849f23f3-3304-41fe-a6a0-b1a409c273d7",
+        "idempotencyKey": "99b14faa-b9eb-46eb-8773-36ccbede6059",
+        "deviceId": "1a2c62af-90e0-461c-b547-2e14184a1f0c",
         "status": "SYNC_FAILED",
         "lastError": "Original shift is closed and no open shift is active on this register"
       }
     ],
     "postShifts": [
       {
-        "id": "db886bd5-eb3a-451f-a7da-a58e2d1c0d3b",
+        "id": "972c4f9f-926b-4c63-9135-84c94c747dcd",
         "shiftNumber": "SHF-000001",
         "status": "CLOSED",
         "opening": "50000.0000",
@@ -206,6 +206,6 @@
       }
     ]
   },
-  "consoleErrorsCount": 1,
+  "consoleErrorsCount": 0,
   "unexpectedErrors": []
 }
